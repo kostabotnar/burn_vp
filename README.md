@@ -87,6 +87,16 @@ Burn records are `diagnoses` rows with ICD-10-CM `T31.*` or ICD-9-CM `948.*`. Th
 
 `index_events.csv` in the run folder is patient-level (one row per StudyID, with index date, code, encounter and age). It stays in `output/`, which is ignored by version control, and must not be shared. All other files are aggregate counts. The functions are in `R/utmb/burn_index.R`.
 
+## Vasopressor cohort in the UTMB data
+
+```
+Rscript scripts/utmb/vp_cohort.R [--data <folder>] [--label <text>] [--window-pad-days <n>]
+```
+
+Builds a cohort of adult burn patients for a study of vasopressor use and reports the patient flow. The steps are: a burn record in the index window (`--window-pad-days` default 30), an index event coded at 20% or more of body surface area, age 18 or older, an acute inpatient admission within one day before to two days after the index date (a patient who died in the ED is kept), no transfer, no vasopressor in the 30 days before hospital arrival (an ED arrival just before the admission counts as arrival, so vasopressors started in the ED count as exposure), and a medication record during the stay. Vasopressor exposure is an infusion of norepinephrine, epinephrine, vasopressin, phenylephrine, dopamine or angiotensin II; boluses, midodrine and inotropes are reported separately. The run uses de-identified data only (see below) and writes `output/utmb/vp_cohort_<date>_<time>[_<label>]/` with `cohort_flow.csv`, `exclusion_breakdown.csv`, `vasopressor_summary.csv`, `figures/cohort_flow.png` and `summary.txt`.
+
+`cohort.csv` and `excluded_patients.csv` in the run folder are patient-level (one row per StudyID). They stay in `output/` and must not be shared. The functions are in `R/utmb/vp_cohort.R`.
+
 ## De-identifying the UTMB data
 
 ```
