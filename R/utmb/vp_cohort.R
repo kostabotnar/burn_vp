@@ -141,6 +141,8 @@ vp_usable_rows <- function(df, encounters) {
 # Step 4. The cohort admission is the earliest usable "Inpt" row of hospital_admissions dated
 # from `days_before` days before to `days_after` days after the index date. A patient with no
 # such admission whose ED visit in the window ended in death is kept as entry_route "ED death".
+# The episode starts at hospital arrival: the admission start, or an earlier ED arrival in the
+# same window (episode_start, ed_arrival_before_admission, episode_ed_key).
 # Adds the admission columns used by later steps; `expired` and the *_source columns are
 # internal inputs for the transfer step and the died_in_hospital flag.
 select_vp_admission <- function(cohort, hospital_admissions, encounters, ed_visits,
@@ -219,6 +221,16 @@ select_vp_admission <- function(cohort, hospital_admissions, encounters, ed_visi
   start[is_ed] <- ed_start[is_ed]
   end[is_ed] <- ed_end[is_ed]
 
+  ed_at <- match(e$StudyID, out$StudyID)
+  before <- !is.na(ed_at) & e$in_window & !is.na(e$arrival) & e$arrival <= start[ed_at] &
+    !is_ed[ed_at]
+  pre <- e[before, , drop = FALSE]
+  pre <- pre[order(pre$StudyID, pre$arrival, method = "radix"), , drop = FALSE]
+  pre <- pre[!duplicated(pre$StudyID), , drop = FALSE]
+  m_pre <- match(out$StudyID, pre$StudyID)
+  episode <- start
+  episode[!is.na(m_pre)] <- pre$arrival[m_pre[!is.na(m_pre)]]
+
   window_ed <- e[e$in_window, , drop = FALSE]
   air_ed <- out$StudyID %in% window_ed$StudyID[vp_has(window_ed$method, "^Air EMS")]
   air_enc <- vp_has(pick("ArrivalMeans", adm_at), "^Air EMS")
@@ -227,6 +239,9 @@ select_vp_admission <- function(cohort, hospital_admissions, encounters, ed_visi
   out$admission_key <- ifelse(is_ed, died$EncounterKey[m_ed], inpt$EncounterKey[m_in])
   out$admission_start <- start
   out$admission_end <- end
+  out$episode_start <- episode
+  out$ed_arrival_before_admission <- !is.na(m_pre)
+  out$episode_ed_key <- pre$EncounterKey[m_pre]
   out$air_ems_arrival <- (!is_ed & air_enc) | air_ed
   out$expired <- is_ed | vp_has(inpt$ha_disposition[m_in], "expired")
   out$enc_source <- ifelse(is_ed, NA_character_, pick("AdmissionSource", adm_at))
@@ -302,7 +317,7 @@ classify_vp_medications <- function(meds) {
              stringsAsFactors = FALSE)
 }
 
-# Given administrations that count as vasopressor exposure before the admission (step 6):
+# Given administrations that count as vasopressor exposure before hospital arrival (step 6):
 # infusions, boluses other than ephedrine, other-route vasopressor rows and midodrine.
 vp_prior_exposure_rows <- function(meds) {
   meds$given & (meds$category %in% c("infusion", "other_vp", "midodrine") |
@@ -313,13 +328,13 @@ vp_prior_exposure_rows <- function(meds) {
 exclude_vp_prior_exposure <- function(cohort, meds, days_before = 30) {
   rows <- meds[vp_prior_exposure_rows(meds) & !is.na(meds$time), , drop = FALSE]
   at <- match(rows$StudyID, cohort$StudyID)
-  start <- cohort$admission_start[at]
+  start <- cohort$episode_start[at]
   prior <- !is.na(at) & !is.na(start) & rows$time < start &
     rows$time >= start - days_before * 86400
   rows <- rows[prior, , drop = FALSE]
   hit <- cohort$StudyID %in% rows$StudyID
   reason <- ifelse(hit, paste0("vasopressor given in the ", days_before,
-                               " days before admission"), NA_character_)
+                               " days before hospital arrival"), NA_character_)
   by_category <- function(label, keep) {
     data.frame(reason = paste0("prior exposure includes: ", label),
                n = length(unique(rows$StudyID[keep])), stringsAsFactors = FALSE)
@@ -333,26 +348,29 @@ exclude_vp_prior_exposure <- function(cohort, meds, days_before = 30) {
   vp_result(cohort, reason, list(breakdown = breakdown))
 }
 
-# Medication rows (any drug, any action) that belong to each cohort admission: the same
-# EncounterKey, or an administration time from admission start to admission end.
+# Medication rows (any drug, any action) that belong to each cohort episode: the admission or
+# ED visit EncounterKey, or an administration time from episode start to admission end.
 vp_admission_rows <- function(cohort, meds) {
   at <- match(meds$StudyID, cohort$StudyID)
-  start <- cohort$admission_start[at]
+  start <- cohort$episode_start[at]
   end <- cohort$admission_end[at]
   in_time <- !is.na(meds$time) & !is.na(start) & meds$time >= start &
     (is.na(end) | meds$time <= end)
-  same_key <- !is.na(meds$EncounterKey) & meds$EncounterKey == cohort$admission_key[at]
-  !is.na(at) & (in_time | (!is.na(same_key) & same_key))
+  key <- meds$EncounterKey
+  same_key <- !is.na(key) & !is.na(at) &
+    ((!is.na(cohort$admission_key[at]) & key == cohort$admission_key[at]) |
+       (!is.na(cohort$episode_ed_key[at]) & key == cohort$episode_ed_key[at]))
+  !is.na(at) & (in_time | same_key)
 }
 
 # Step 7. Without any medication row the absence of a vasopressor cannot be trusted.
 exclude_vp_no_med_record <- function(cohort, meds) {
   has_rows <- cohort$StudyID %in% meds$StudyID[vp_admission_rows(cohort, meds)]
-  vp_result(cohort, ifelse(has_rows, NA_character_, "no medication record during the admission"))
+  vp_result(cohort, ifelse(has_rows, NA_character_, "no medication record during the stay"))
 }
 
-# Patient-level exposure during the admission. `cohort` holds the step 7 survivors. Only given
-# administrations count. Vasopressor exposure (vp_any) is an infusion only.
+# Patient-level exposure from hospital arrival to discharge. `cohort` holds the step 7
+# survivors. Only given administrations count. Vasopressor exposure (vp_any) is an infusion only.
 build_vp_cohort <- function(cohort, demographics, meds) {
   rows <- meds[vp_admission_rows(cohort, meds) & meds$given, , drop = FALSE]
   infusion <- rows[rows$category == "infusion", , drop = FALSE]
@@ -380,10 +398,13 @@ build_vp_cohort <- function(cohort, demographics, meds) {
     admission_start = fmt(cohort$admission_start), admission_end = fmt(cohort$admission_end),
     length_of_stay_days = round(as.numeric(difftime(cohort$admission_end, cohort$admission_start,
                                                     units = "days")), 2),
+    episode_start = fmt(cohort$episode_start),
+    ed_arrival_before_admission = cohort$ed_arrival_before_admission,
     air_ems_arrival = cohort$air_ems_arrival, died_in_hospital = cohort$expired | death_in_stay,
     vp_any = !is.na(first_time), vp_first_time = fmt(first_time),
-    hours_admission_to_first_vp = round(as.numeric(difftime(first_time, cohort$admission_start,
-                                                            units = "hours")), 2),
+    hours_arrival_to_first_vp = round(as.numeric(difftime(first_time, cohort$episode_start,
+                                                          units = "hours")), 2),
+    vp_started_before_admission = !is.na(first_time) & first_time < cohort$admission_start,
     vp_drugs = drug_list, n_vp_drugs = lengths(strsplit(drug_list, ";", fixed = TRUE)),
     inotrope_any = has("inotrope"), vp_bolus_any = has("bolus"), midodrine_any = has("midodrine"),
     stringsAsFactors = FALSE
@@ -406,7 +427,7 @@ summarise_vp_use <- function(patients) {
   parts <- list(row("overall", "patients", "all", n),
                 row("overall", "vasopressor_infusion", "any", nrow(users)),
                 row("time_to_first_vasopressor_hours", "vasopressor_infusion", "all users",
-                    nrow(users), nrow(users), users$hours_admission_to_first_vp))
+                    nrow(users), nrow(users), users$hours_arrival_to_first_vp))
   drug_names <- names(vp_drug_patterns)
   for (d in drug_names) {
     has_d <- vapply(strsplit(patients$vp_drugs, ";", fixed = TRUE), function(x) d %in% x,
@@ -426,10 +447,10 @@ summarise_vp_use <- function(patients) {
     sub <- patients[in_g, , drop = FALSE]
     parts[[length(parts) + 1]] <- row("by_index_group", "vasopressor_infusion",
                                       paste0("group ", g), sum(sub$vp_any), nrow(sub),
-                                      sub$hours_admission_to_first_vp[sub$vp_any])
+                                      sub$hours_arrival_to_first_vp[sub$vp_any])
   }
-  for (v in c("inotrope_any", "vp_bolus_any", "midodrine_any", "air_ems_arrival",
-              "died_in_hospital")) {
+  for (v in c("vp_started_before_admission", "inotrope_any", "vp_bolus_any", "midodrine_any",
+              "air_ems_arrival", "died_in_hospital")) {
     parts[[length(parts) + 1]] <- row("other", v, "yes", sum(patients[[v]]))
   }
   out <- do.call(rbind, parts)
@@ -594,10 +615,11 @@ run_utmb_vp_cohort <- function(data_dir, root, label = NULL, window_pad_days = 3
   invisible(gc())
   step(sprintf("medication rows of cohort patients: %s", format(nrow(meds), big.mark = ",")))
   cohort <- record(6, "No prior vasopressor",
-                   sprintf("No vasopressor given in the %d days before admission", prior_days),
+                   sprintf("No vasopressor given in the %d days before hospital arrival",
+                           prior_days),
                    exclude_vp_prior_exposure(cohort, meds, prior_days))
   cohort <- record(7, "Medication record present",
-                   "At least one medication administration row during the admission",
+                   "At least one medication administration row from hospital arrival to discharge",
                    exclude_vp_no_med_record(cohort, meds))
 
   patients <- build_vp_cohort(cohort, demographics, meds)
@@ -653,10 +675,12 @@ vp_cohort_summary_lines <- function(flow, breakdown, vp_table, window, pad, days
     "  Transfer, or AdmissionOrigin equal to Transfer Center Admission.",
     sprintf("  Prior exposure: any vasopressor, bolus or midodrine given in the %d days before",
             prior_days),
-    "  admission start. Only actions that mean the drug was given count.",
+    "  hospital arrival (the earlier of an ED arrival in the window and the admission start).",
+    "  Only actions that mean the drug was given count.",
     "  Vasopressor exposure: norepinephrine, epinephrine, vasopressin, phenylephrine, dopamine or",
-    "  angiotensin II as an infusion during the admission. Boluses, midodrine and the inotropes",
-    "  dobutamine and milrinone are reported separately. Ephedrine is never an exposure.",
+    "  angiotensin II as an infusion from hospital arrival to discharge. Boluses, midodrine and",
+    "  the inotropes dobutamine and milrinone are reported separately. Ephedrine is never an",
+    "  exposure.",
     "", "Patient flow (step, name, in, excluded, remaining)",
     sprintf("  %d. %s: %s, %s, %s", flow$step, flow$step_name, fmt(flow$n_in),
             fmt(flow$n_excluded), fmt(flow$n_remaining)),

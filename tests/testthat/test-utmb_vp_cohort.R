@@ -264,7 +264,7 @@ test_that("only actions that mean the drug was given count", {
 
 prior_cohort <- data.frame(
   StudyID = c("p1", "p2", "p3", "p4", "p5", "p6"),
-  admission_start = at_time("2020-03-10 12:00:00"), stringsAsFactors = FALSE
+  episode_start = at_time("2020-03-10 12:00:00"), stringsAsFactors = FALSE
 )
 
 prior_meds <- function() {
@@ -299,7 +299,7 @@ test_that("prior vasopressor exposure counts boluses and midodrine but not ephed
 test_that("medication coverage needs a row in the admission by time or by key", {
   cohort <- data.frame(
     StudyID = c("m1", "m2", "m3", "m4"), admission_key = c("1", "2", "3", "4"),
-    admission_start = at_time("2020-03-10 00:00:00"),
+    episode_start = at_time("2020-03-10 00:00:00"), episode_ed_key = c(NA, NA, NA, NA),
     admission_end = at_time("2020-03-15 00:00:00"), stringsAsFactors = FALSE
   )
   meds <- data.frame(
@@ -311,6 +311,73 @@ test_that("medication coverage needs a row in the admission by time or by key", 
   res <- exclude_vp_no_med_record(cohort, meds)
   expect_equal(res$kept$StudyID, c("m1", "m2"))
   expect_equal(res$excluded$StudyID, c("m3", "m4"))
+})
+
+ed_cohort <- function() {
+  data.frame(StudyID = c("E1", "E2", "E3"), first_burn_date = as.Date("2020-03-10"),
+             index_date = as.Date("2020-03-10"), index_code = "T31.2", index_group = 2L,
+             age_at_index = 40, stringsAsFactors = FALSE)
+}
+ed_enc <- data.frame(
+  StudyID = c("E1", "E2", "E3", "E1", "E2", "E3"),
+  EncounterKey = c("1", "2", "3", "11", "12", "13"), DerivedEncounterStatus = "Complete",
+  IsDerivedFromBilling = 0, AdmissionSource = NA, ArrivalMeans = NA,
+  AdmissionInstant = c("2020-03-10 06:00:00", "2020-03-10 06:00:00", "2020-03-10 06:00:00",
+                       NA, NA, NA),
+  DischargeInstant = "2020-03-20 12:00:00", stringsAsFactors = FALSE
+)
+ed_adm <- data.frame(
+  StudyID = c("E1", "E2", "E3"), EncounterKey = c("1", "2", "3"), AdmissionDateKey = "20200310",
+  DischargeDateKey = "20200320", PatientClass = "Inpt", AdmissionSource = NA,
+  AdmissionOrigin = NA, DischargeDisposition = "Home", stringsAsFactors = FALSE
+)
+ed_rows <- data.frame(
+  StudyID = c("E1", "E2", "E3"), EncounterKey = c("11", "12", "13"),
+  ArrivalInstant = c("2020-03-09 22:00:00", "2020-03-10 20:00:00", "2020-02-01 22:00:00"),
+  ArrivalMethod = "Walk-in", EdDisposition = "Admit", DischargeDisposition = NA,
+  stringsAsFactors = FALSE
+)
+
+test_that("episode start is an earlier ED arrival in the window, never a later or distant one", {
+  k <- select_vp_admission(ed_cohort(), ed_adm, ed_enc, ed_rows)$kept
+  expect_equal(k$admission_start, rep(at_time("2020-03-10 06:00:00"), 3))
+  expect_equal(k$episode_start, at_time(c("2020-03-09 22:00:00", "2020-03-10 06:00:00",
+                                          "2020-03-10 06:00:00")))
+  expect_equal(k$ed_arrival_before_admission, c(TRUE, FALSE, FALSE))
+  expect_equal(k$episode_ed_key, c("11", NA, NA))
+  died <- select_vp_admission(adm_cohort("A9"), adm_rows, adm_enc, adm_ed)$kept
+  expect_equal(died$episode_start, died$admission_start)
+  expect_false(died$ed_arrival_before_admission)
+})
+
+test_that("vasopressors started in the ED count as exposure, earlier ones still exclude", {
+  cohort <- select_vp_admission(ed_cohort()[1, ], ed_adm, ed_enc, ed_rows)$kept
+  infusion <- function(time, key) {
+    m <- med_row(SimpleGenericName = "norepinephrine", AdministrationRoute = "IV Infusion",
+                 DoseUnit = "mcg/min", AdministrationAction = "New Bag")
+    m$StudyID <- "E1"
+    m$EncounterKey <- key
+    m$AdministrationInstant <- time
+    classify_vp_medications(m) # nolint: object_usage_linter.
+  }
+  ed_meds <- infusion("2020-03-09 23:00:00", "11")
+  step6 <- exclude_vp_prior_exposure(cohort, ed_meds)
+  expect_equal(step6$kept$StudyID, "E1")
+  expect_equal(nrow(exclude_vp_no_med_record(cohort, ed_meds)$kept), 1)
+  pt <- build_vp_cohort(cohort, data.frame(StudyID = "E1", DeathDate = NA), ed_meds)
+  expect_true(pt$vp_any)
+  expect_true(pt$vp_started_before_admission)
+  expect_equal(pt$hours_arrival_to_first_vp, 1)
+  expect_equal(pt$episode_start, "2020-03-09 22:00:00")
+  s <- summarise_vp_use(pt)
+  expect_equal(s$n[s$variable == "vp_started_before_admission"], 1)
+
+  early <- infusion("2020-03-04 22:00:00", "99")
+  expect_equal(exclude_vp_prior_exposure(cohort, early)$excluded$StudyID, "E1")
+  late <- infusion("2020-03-10 08:00:00", "1")
+  pt_late <- build_vp_cohort(cohort, data.frame(StudyID = "E1", DeathDate = NA), late)
+  expect_false(pt_late$vp_started_before_admission)
+  expect_equal(pt_late$hours_arrival_to_first_vp, 10)
 })
 
 test_that("flow rows add up and a broken flow is refused", {
@@ -332,6 +399,8 @@ test_that("build_vp_cohort and summarise_vp_use describe infusions during the ad
     age_at_index = 40, entry_route = c("admission", "admission", "ED death"),
     admission_key = c("1", "2", "3"),
     admission_start = at_time("2020-03-02 00:00:00"),
+    episode_start = at_time("2020-03-02 00:00:00"), ed_arrival_before_admission = FALSE,
+    episode_ed_key = NA_character_,
     admission_end = at_time("2020-03-12 00:00:00"), air_ems_arrival = c(TRUE, FALSE, FALSE),
     expired = c(FALSE, FALSE, TRUE), stringsAsFactors = FALSE
   )
@@ -354,7 +423,7 @@ test_that("build_vp_cohort and summarise_vp_use describe infusions during the ad
   expect_equal(pt$vp_any, c(TRUE, FALSE, TRUE))
   expect_equal(pt$vp_drugs, c("norepinephrine;vasopressin", "", "epinephrine"))
   expect_equal(pt$n_vp_drugs, c(2, 0, 1))
-  expect_equal(pt$hours_admission_to_first_vp, c(3, NA, 0.5))
+  expect_equal(pt$hours_arrival_to_first_vp, c(3, NA, 0.5))
   expect_equal(pt$vp_first_time[1], "2020-03-02 03:00:00")
   expect_equal(pt$inotrope_any, c(TRUE, FALSE, FALSE))
   expect_equal(pt$vp_bolus_any, c(FALSE, TRUE, FALSE))
@@ -479,7 +548,7 @@ test_that("run_utmb_vp_cohort writes the expected files from synthetic tables", 
   expect_equal(cohort$entry_route, c("admission", "admission", "ED death"))
   expect_equal(cohort$vp_any, c(TRUE, FALSE, TRUE))
   expect_equal(cohort$vp_drugs, c("norepinephrine", NA, "epinephrine"))
-  expect_equal(cohort$hours_admission_to_first_vp, c(8.5, NA, 0.5))
+  expect_equal(cohort$hours_arrival_to_first_vp, c(8.5, NA, 0.5))
   expect_equal(cohort$air_ems_arrival, c(TRUE, FALSE, FALSE))
   expect_equal(cohort$inotrope_any, c(TRUE, FALSE, FALSE))
   expect_equal(cohort$died_in_hospital, c(FALSE, FALSE, TRUE))
