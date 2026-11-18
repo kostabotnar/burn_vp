@@ -44,6 +44,7 @@ vp_admission_columns <- c("StudyID", "EncounterKey", "AdmissionDateKey", "Discha
 vp_ed_columns <- c("StudyID", "EncounterKey", "ArrivalInstant", "ArrivalMethod", "EdDisposition",
                    "DischargeDisposition")
 vp_group_levels <- c(as.character(2:9), "unknown")
+vp_match_levels <- c("starts near index", "contains index", "ED death")
 
 vp_col <- function(df, name) {
   if (name %in% names(df)) as.character(df[[name]]) else rep(NA_character_, nrow(df))
@@ -138,11 +139,15 @@ vp_usable_rows <- function(df, encounters) {
   !paste(df$StudyID, df$EncounterKey) %in% paste(enc$StudyID, enc$EncounterKey)[bad]
 }
 
-# Step 4. The cohort admission is the earliest usable "Inpt" row of hospital_admissions dated
-# from `days_before` days before to `days_after` days after the index date. A patient with no
-# such admission whose ED visit in the window ended in death is kept as entry_route "ED death".
-# The episode starts at hospital arrival: the admission start, or an earlier ED arrival in the
-# same window (episode_start, ed_arrival_before_admission, episode_ed_key).
+# Step 4. The cohort admission is, in this order of preference: (a) the earliest usable "Inpt"
+# row of hospital_admissions dated from `days_before` days before to `days_after` days after the
+# index date ("starts near index"); (b) a usable "Inpt" stay that began earlier and contains the
+# index date (discharge on or after it, or missing), the latest-starting one ("contains index");
+# (c) for a patient with neither, an ED visit in the window that ended in death ("ED death").
+# The episode starts at hospital arrival: for "starts near index" the admission start or an
+# earlier ED arrival in the same window (episode_start, ed_arrival_before_admission,
+# episode_ed_key); for "contains index" the later of the admission start and midnight of the
+# index date, because the burn code was entered part way through the stay.
 # Adds the admission columns used by later steps; `expired` and the *_source columns are
 # internal inputs for the transfer step and the died_in_hospital flag.
 select_vp_admission <- function(cohort, hospital_admissions, encounters, ed_visits,
@@ -168,6 +173,9 @@ select_vp_admission <- function(cohort, hospital_admissions, encounters, ed_visi
   a <- a[vp_usable_rows(a, enc), , drop = FALSE]
   a$offset <- as.numeric(a$adm_date - cohort$index_date[match(a$StudyID, cohort$StudyID)])
   a$in_window <- !is.na(a$offset) & a$offset >= -days_before & a$offset <= days_after
+  a_index <- cohort$index_date[match(a$StudyID, cohort$StudyID)]
+  a$contains <- !a$in_window & !is.na(a$adm_date) & !is.na(a_index) & a$adm_date <= a_index &
+    (is.na(a$dis_date) | a$dis_date >= a_index)
 
   e <- data.frame(
     StudyID = as.character(ed$StudyID), EncounterKey = vp_col(ed, "EncounterKey"),
@@ -182,9 +190,16 @@ select_vp_admission <- function(cohort, hospital_admissions, encounters, ed_visi
                            cohort$index_date[match(e$StudyID, cohort$StudyID)])
   e$in_window <- !is.na(e$offset) & e$offset >= -days_before & e$offset <= days_after
 
-  inpt <- a[a$class == "INPT" & a$in_window, , drop = FALSE]
-  inpt <- inpt[order(inpt$StudyID, inpt$adm_date, inpt$EncounterKey, method = "radix"), ]
-  inpt <- inpt[!duplicated(inpt$StudyID), , drop = FALSE]
+  near <- a[a$class == "INPT" & a$in_window, , drop = FALSE]
+  near <- near[order(near$StudyID, near$adm_date, near$EncounterKey, method = "radix"), ]
+  near <- near[!duplicated(near$StudyID), , drop = FALSE]
+  near$match <- rep("starts near index", nrow(near))
+  held <- a[a$class == "INPT" & a$contains & !a$StudyID %in% near$StudyID, , drop = FALSE]
+  held <- held[order(held$StudyID, -as.numeric(held$adm_date), held$EncounterKey,
+                     method = "radix"), , drop = FALSE]
+  held <- held[!duplicated(held$StudyID), , drop = FALSE]
+  held$match <- rep("contains index", nrow(held))
+  inpt <- rbind(near, held)
   died <- e[e$expired & e$in_window, , drop = FALSE]
   died <- died[order(died$StudyID, died$arrival, method = "radix"), , drop = FALSE]
   died <- died[!duplicated(died$StudyID), , drop = FALSE]
@@ -200,7 +215,7 @@ select_vp_admission <- function(cohort, hospital_admissions, encounters, ed_visi
   reason[rest] <- ifelse(observation, "observation stay only",
                          ifelse(ed_only, "ED visit without admission",
                                 ifelse(outside, "admission outside the window",
-                                       "no hospital or ED encounter")))[rest]
+                                       "no inpatient admission near the burn")))[rest]
 
   keep <- is.na(reason)
   out <- cohort[keep, , drop = FALSE]
@@ -221,21 +236,28 @@ select_vp_admission <- function(cohort, hospital_admissions, encounters, ed_visi
   start[is_ed] <- ed_start[is_ed]
   end[is_ed] <- ed_end[is_ed]
 
+  kind <- ifelse(is_ed, "ED death", inpt$match[m_in])
   ed_at <- match(e$StudyID, out$StudyID)
   before <- !is.na(ed_at) & e$in_window & !is.na(e$arrival) & e$arrival <= start[ed_at] &
-    !is_ed[ed_at]
+    kind[ed_at] == "starts near index"
   pre <- e[before, , drop = FALSE]
   pre <- pre[order(pre$StudyID, pre$arrival, method = "radix"), , drop = FALSE]
   pre <- pre[!duplicated(pre$StudyID), , drop = FALSE]
   m_pre <- match(out$StudyID, pre$StudyID)
   episode <- start
   episode[!is.na(m_pre)] <- pre$arrival[m_pre[!is.na(m_pre)]]
+  index_midnight <- as.POSIXct(out$index_date, tz = "UTC")
+  held_start <- kind == "contains index"
+  episode[held_start] <- pmax(start, index_midnight)[held_start]
 
   window_ed <- e[e$in_window, , drop = FALSE]
   air_ed <- out$StudyID %in% window_ed$StudyID[vp_has(window_ed$method, "^Air EMS")]
   air_enc <- vp_has(pick("ArrivalMeans", adm_at), "^Air EMS")
   air_enc[is.na(air_enc)] <- FALSE
   out$entry_route <- ifelse(is_ed, "ED death", "admission")
+  out$admission_match <- kind
+  out$days_admission_to_index <- as.numeric(out$index_date -
+                                              as.Date(format(start, "%Y-%m-%d")))
   out$admission_key <- ifelse(is_ed, died$EncounterKey[m_ed], inpt$EncounterKey[m_in])
   out$admission_start <- start
   out$admission_end <- end
@@ -349,7 +371,9 @@ exclude_vp_prior_exposure <- function(cohort, meds, days_before = 30) {
 }
 
 # Medication rows (any drug, any action) that belong to each cohort episode: the admission or
-# ED visit EncounterKey, or an administration time from episode start to admission end.
+# ED visit EncounterKey, or an administration time from episode start to admission end. For a
+# stay that contains the index date only the time rule applies, so rows entered under the
+# admission key before the episode start are not pulled in.
 vp_admission_rows <- function(cohort, meds) {
   at <- match(meds$StudyID, cohort$StudyID)
   start <- cohort$episode_start[at]
@@ -357,7 +381,8 @@ vp_admission_rows <- function(cohort, meds) {
   in_time <- !is.na(meds$time) & !is.na(start) & meds$time >= start &
     (is.na(end) | meds$time <= end)
   key <- meds$EncounterKey
-  same_key <- !is.na(key) & !is.na(at) &
+  by_time_only <- !is.na(at) & cohort$admission_match[at] == "contains index"
+  same_key <- !is.na(key) & !is.na(at) & !by_time_only &
     ((!is.na(cohort$admission_key[at]) & key == cohort$admission_key[at]) |
        (!is.na(cohort$episode_ed_key[at]) & key == cohort$episode_ed_key[at]))
   !is.na(at) & (in_time | same_key)
@@ -394,11 +419,16 @@ build_vp_cohort <- function(cohort, demographics, meds) {
     StudyID = cohort$StudyID, first_burn_date = format(cohort$first_burn_date),
     index_date = format(cohort$index_date), index_code = cohort$index_code,
     index_group = cohort$index_group, age_at_index = cohort$age_at_index,
-    entry_route = cohort$entry_route, admission_key = cohort$admission_key,
+    entry_route = cohort$entry_route, admission_match = cohort$admission_match,
+    days_admission_to_index = cohort$days_admission_to_index,
+    admission_key = cohort$admission_key,
     admission_start = fmt(cohort$admission_start), admission_end = fmt(cohort$admission_end),
     length_of_stay_days = round(as.numeric(difftime(cohort$admission_end, cohort$admission_start,
                                                     units = "days")), 2),
     episode_start = fmt(cohort$episode_start),
+    hours_admission_to_episode_start = round(as.numeric(difftime(cohort$episode_start,
+                                                                 cohort$admission_start,
+                                                                 units = "hours")), 2),
     ed_arrival_before_admission = cohort$ed_arrival_before_admission,
     air_ems_arrival = cohort$air_ems_arrival, died_in_hospital = cohort$expired | death_in_stay,
     vp_any = !is.na(first_time), vp_first_time = fmt(first_time),
@@ -449,6 +479,13 @@ summarise_vp_use <- function(patients) {
                                       paste0("group ", g), sum(sub$vp_any), nrow(sub),
                                       sub$hours_arrival_to_first_vp[sub$vp_any])
   }
+  for (m in vp_match_levels) {
+    sub <- patients[patients$admission_match == m, , drop = FALSE]
+    if (nrow(sub) == 0) next
+    parts[[length(parts) + 1]] <- row("by_admission_match", "vasopressor_infusion", m,
+                                      sum(sub$vp_any), nrow(sub),
+                                      sub$hours_arrival_to_first_vp[sub$vp_any])
+  }
   for (v in c("vp_started_before_admission", "inotrope_any", "vp_bolus_any", "midodrine_any",
               "air_ems_arrival", "died_in_hospital")) {
     parts[[length(parts) + 1]] <- row("other", v, "yes", sum(patients[[v]]))
@@ -473,9 +510,22 @@ check_vp_flow <- function(flow) {
   invisible(flow)
 }
 
-# Vertical flow diagram: one box per step with the patients remaining, a side box with the
-# number excluded. Uses theme_burn() colours and save_figure() from R/profile_figures.R.
-write_vp_flow_figure <- function(run_dir, flow) {
+# Reasons shown in the side box of a step: the exclusion reasons with counts, except that the
+# transfer step shows one count per flagged field instead of every combination.
+vp_side_reasons <- function(result) {
+  flags <- result$breakdown[grepl("^flag: ", result$breakdown$reason), , drop = FALSE]
+  if (!is.null(result$breakdown) && nrow(flags) > 0) {
+    flags$reason <- sub("^flag: ", "transfer flag: ", flags$reason)
+    return(flags[flags$n > 0, c("reason", "n"), drop = FALSE])
+  }
+  vp_reason_counts(result$excluded)
+}
+
+# Vertical flow diagram: one box per step with the step name and the patients remaining, and a
+# side box with the number excluded and the reasons (`reasons` has step, reason and n). Box
+# heights follow the number of text lines; y units are text lines. Uses theme_burn() colours and
+# save_figure() from R/profile_figures.R.
+write_vp_flow_figure <- function(run_dir, flow, reasons = NULL) {
   fig_dir <- file.path(run_dir, "figures")
   dir.create(fig_dir, showWarnings = FALSE)
   k <- nrow(flow)
@@ -484,38 +534,50 @@ write_vp_flow_figure <- function(run_dir, flow) {
            USE.NAMES = FALSE)
   }
   fmt <- function(x) format(x, big.mark = ",", trim = TRUE)
-  gap <- 3
+  n_lines <- function(x) lengths(strsplit(x, "\n", fixed = TRUE))
+  side_label <- function(i) {
+    head <- paste0("Excluded n = ", fmt(flow$n_excluded[i]))
+    if (is.null(reasons) || flow$n_excluded[i] == 0) return(head)
+    r <- reasons[reasons$step == flow$step[i] & reasons$n > 0, , drop = FALSE]
+    if (nrow(r) == 0) return(head)
+    r <- r[order(-r$n, r$reason), , drop = FALSE]
+    paste(c(head, wrap(paste0(r$reason, ": ", fmt(r$n)), 58)), collapse = "\n")
+  }
   main <- data.frame(
-    y = -gap * (0:k),
     label = c(paste0("Patients with a burn record\nn = ", fmt(flow$n_in[1])),
               paste0(wrap(flow$step_name, 30), "\nn = ", fmt(flow$n_remaining))),
     stringsAsFactors = FALSE
   )
-  side <- data.frame(
-    y = -gap * (seq_len(k) - 0.5),
-    label = paste0("Excluded n = ", fmt(flow$n_excluded), "\n",
-                   wrap(flow$step_name, 34)),
-    stringsAsFactors = FALSE
-  )
-  h <- 0.95
-  arrows <- data.frame(y = -gap * (0:(k - 1)) - h, yend = -gap * (1:k) + h)
+  side <- data.frame(label = vapply(seq_len(k), side_label, character(1)),
+                     stringsAsFactors = FALSE)
+  pad <- 1.4
+  main$h <- n_lines(main$label) + pad
+  side$h <- n_lines(side$label) + pad
+  step_dist <- pmax((main$h[-(k + 1)] + main$h[-1]) / 2 + 2.5, side$h + 0.6)
+  main$y <- -c(0, cumsum(step_dist))
+  side$y <- (main$y[-(k + 1)] + main$y[-1]) / 2
+  arrows <- data.frame(y = main$y[-(k + 1)] - main$h[-(k + 1)] / 2,
+                       yend = main$y[-1] + main$h[-1] / 2)
+  top <- main$y[1] + main$h[1] / 2
+  bottom <- main$y[k + 1] - main$h[k + 1] / 2
   p <- ggplot2::ggplot() +
     ggplot2::geom_segment(data = arrows, ggplot2::aes(x = 0, xend = 0, y = y, yend = yend),
                           colour = fig_colours$muted,
                           arrow = ggplot2::arrow(length = ggplot2::unit(2, "mm"))) +
     ggplot2::geom_segment(data = side, ggplot2::aes(x = 0, xend = 2.4, y = y, yend = y),
                           colour = fig_colours$muted) +
-    ggplot2::geom_rect(data = main, ggplot2::aes(xmin = -2.2, xmax = 2.2, ymin = y - h,
-                                                 ymax = y + h),
+    ggplot2::geom_rect(data = main, ggplot2::aes(xmin = -2.2, xmax = 2.2, ymin = y - h / 2,
+                                                 ymax = y + h / 2),
                        fill = fig_sequential[1], colour = fig_sequential[3]) +
     ggplot2::geom_text(data = main, ggplot2::aes(x = 0, y = y, label = label), size = 3,
                        colour = fig_colours$ink, lineheight = 0.95) +
-    ggplot2::geom_rect(data = side, ggplot2::aes(xmin = 2.4, xmax = 6.6, ymin = y - h * 0.8,
-                                                 ymax = y + h * 0.8),
+    ggplot2::geom_rect(data = side, ggplot2::aes(xmin = 2.4, xmax = 7.4, ymin = y - h / 2,
+                                                 ymax = y + h / 2),
                        fill = fig_diverging[["mid"]], colour = fig_colours$axis) +
-    ggplot2::geom_text(data = side, ggplot2::aes(x = 4.5, y = y, label = label), size = 2.7,
-                       colour = fig_colours$ink_secondary, lineheight = 0.95) +
-    ggplot2::scale_x_continuous(limits = c(-2.4, 6.8)) +
+    ggplot2::geom_text(data = side, ggplot2::aes(x = 2.6, y = y, label = label), size = 2.7,
+                       colour = fig_colours$ink_secondary, lineheight = 0.95, hjust = 0) +
+    ggplot2::scale_x_continuous(limits = c(-2.4, 7.6)) +
+    ggplot2::scale_y_continuous(limits = c(bottom, top)) +
     ggplot2::labs(title = "Vasopressor cohort: patient flow") +
     ggplot2::theme_void() +
     ggplot2::theme(plot.background = ggplot2::element_rect(fill = fig_colours$surface,
@@ -523,7 +585,8 @@ write_vp_flow_figure <- function(run_dir, flow) {
                    plot.title = ggplot2::element_text(colour = fig_colours$ink, hjust = 0,
                                                       margin = ggplot2::margin(b = 6)),
                    plot.margin = ggplot2::margin(10, 10, 10, 10))
-  save_figure(p, file.path(fig_dir, "cohort_flow.png"), width = 8, height = 1.4 * k + 1.5)
+  save_figure(p, file.path(fig_dir, "cohort_flow.png"), width = 8,
+              height = 0.17 * (top - bottom) + 1)
   invisible(fig_dir)
 }
 
@@ -578,12 +641,15 @@ run_utmb_vp_cohort <- function(data_dir, root, label = NULL, window_pad_days = 3
   acc$flow <- list()
   acc$excluded <- list()
   acc$breakdown <- list()
+  acc$reasons <- list()
   record <- function(n, name, rule, result) {
     acc$flow[[n]] <- vp_flow_row(n, name, rule, result)
     if (nrow(result$excluded) > 0) acc$excluded[[n]] <- cbind(step = n, result$excluded)
     parts <- list(vp_reason_counts(result$excluded), result$breakdown)
     b <- do.call(rbind, parts[!vapply(parts, is.null, logical(1))])
     if (nrow(b) > 0) acc$breakdown[[n]] <- cbind(step = n, b)
+    side <- vp_side_reasons(result)
+    if (nrow(side) > 0) acc$reasons[[n]] <- cbind(step = n, side)
     step(sprintf("step %d %s: %d remaining", n, name, nrow(result$kept)))
     result$kept
   }
@@ -598,7 +664,8 @@ run_utmb_vp_cohort <- function(data_dir, root, label = NULL, window_pad_days = 3
   cohort <- record(3, "Adults", sprintf("Age at index date of %d years or more", vp_min_age),
                    exclude_vp_minors(cohort, demographics))
   cohort <- record(4, "Acute inpatient admission",
-                   sprintf("Inpatient admission from %d day before to %d days after the index date",
+                   sprintf(paste0("Inpatient admission starting from %d day before to %d days ",
+                                  "after the index date, or a stay containing it; else ED death"),
                            admission_days_before, admission_days_after),
                    select_vp_admission(cohort, admissions, encounters, ed_visits,
                                        admission_days_before, admission_days_after))
@@ -640,7 +707,7 @@ run_utmb_vp_cohort <- function(data_dir, root, label = NULL, window_pad_days = 3
   write_csv(patients, "cohort.csv")
   write_csv(excluded, "excluded_patients.csv")
   write_csv(vp_table, "vasopressor_summary.csv")
-  write_vp_flow_figure(run_dir, flow)
+  write_vp_flow_figure(run_dir, flow, do.call(rbind, acc$reasons))
   writeLines(vp_cohort_summary_lines(flow, breakdown, vp_table, window, window_pad_days,
                                      admission_days_before, admission_days_after, prior_days,
                                      as.numeric(difftime(Sys.time(), started, units = "secs"))),
@@ -667,10 +734,16 @@ vp_cohort_summary_lines <- function(flow, breakdown, vp_table, window, pad, days
     "  Burn record: diagnoses row with ICD-10-CM T31.* or ICD-9-CM 948.*. Group: first digit after",
     "  the dot (tenths of body surface area); group 2 or higher means 20% or more.",
     sprintf("  Index window: %s to %s%s.", window[1], window[2], widened),
-    sprintf("  Admission: earliest usable Inpt row from %d day before to %d days after the index",
+    sprintf("  Admission: earliest usable Inpt row starting from %d day before to %d days after",
             days_before, days_after),
-    "  date. Invalid and billing-derived encounters are never used. A patient who died in the ED",
+    "  the index date (admission_match starts near index). If there is none, the latest-starting",
+    "  usable Inpt stay that began earlier and contains the index date (contains index). Invalid",
+    "  and billing-derived encounters are never used. A patient with neither who died in the ED",
     "  in the same window is kept with entry_route ED death.",
+    "  Episode start: hospital arrival (the admission start or an earlier ED arrival in the",
+    "  window) for starts near index and ED death; for contains index the later of the admission",
+    "  start and midnight of the index date, so vasopressors given earlier in the stay count as",
+    "  prior exposure, not as exposure.",
     "  Transfer: encounters.AdmissionSource or hospital_admissions.AdmissionSource containing",
     "  Transfer, or AdmissionOrigin equal to Transfer Center Admission.",
     sprintf("  Prior exposure: any vasopressor, bolus or midodrine given in the %d days before",
@@ -694,6 +767,7 @@ vp_cohort_summary_lines <- function(flow, breakdown, vp_table, window, pad, days
     "  Per drug:", if (nrow(section("per_drug")) > 0) paste0("  ", stat_line(section("per_drug"))),
     "  Number of drugs:", paste0("  ", stat_line(section("number_of_drugs"))),
     "  By index group:", paste0("  ", stat_line(section("by_index_group"))),
+    "  By admission match:", paste0("  ", stat_line(section("by_admission_match"))),
     "  Other:", paste0("  ", stat_line(section("other")))
   )
 }
