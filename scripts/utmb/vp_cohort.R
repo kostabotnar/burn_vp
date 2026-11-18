@@ -2,8 +2,9 @@
 # Caboodle data (run scripts/utmb/deid_utmb.R first; the raw extract is refused). Applies the
 # exclusion steps one by one, reports the patient flow and describes vasopressor infusions in the
 # final cohort. Steps: burn record in window, index at 20% or more, adults, acute inpatient
-# admission (or ED death), not a transfer, no vasopressor in the 30 days before admission, and a
-# medication record during the admission.
+# admission (starting near the index date, or a stay containing it, or ED death), not a transfer,
+# no vasopressor in the 30 days before the episode start, and a medication record during the
+# admission.
 #
 # Usage (from any working directory):
 #   Rscript scripts/utmb/vp_cohort.R [--data <folder>] [--label <text>]

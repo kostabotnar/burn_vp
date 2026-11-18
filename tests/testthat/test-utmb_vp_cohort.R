@@ -109,9 +109,9 @@ test_that("select_vp_admission picks the admission in the window and reports eac
   expect_equal(reasons[["A5"]], "observation stay only")
   expect_equal(reasons[["A6"]], "ED visit without admission")
   expect_equal(reasons[["A12"]], "ED visit without admission")
-  expect_equal(reasons[["A7"]], "no hospital or ED encounter")
-  expect_equal(reasons[["A8"]], "no hospital or ED encounter")
-  expect_equal(reasons[["A13"]], "no hospital or ED encounter")
+  expect_equal(reasons[["A7"]], "no inpatient admission near the burn")
+  expect_equal(reasons[["A8"]], "no inpatient admission near the burn")
+  expect_equal(reasons[["A13"]], "no inpatient admission near the burn")
 })
 
 test_that("admission times, air EMS arrival and ED death details are filled", {
@@ -129,8 +129,12 @@ test_that("admission times, air EMS arrival and ED death details are filled", {
 test_that("the admission window arguments change which admissions count", {
   res <- select_vp_admission(adm_cohort(c("A2", "A3")), adm_rows, adm_enc, adm_ed,
                              days_before = 0, days_after = 3)
-  expect_equal(res$kept$StudyID, "A3")
-  expect_equal(res$excluded$StudyID, "A2")
+  expect_equal(res$kept$StudyID, c("A2", "A3"))
+  expect_equal(res$kept$admission_match, c("contains index", "starts near index"))
+  res <- select_vp_admission(adm_cohort(c("A2", "A3")), adm_rows, adm_enc, adm_ed,
+                             days_before = 0, days_after = 2)
+  expect_equal(res$kept$StudyID, "A2")
+  expect_equal(res$excluded$StudyID, "A3")
   expect_equal(res$excluded$reason, "admission outside the window")
 })
 
@@ -300,7 +304,8 @@ test_that("medication coverage needs a row in the admission by time or by key", 
   cohort <- data.frame(
     StudyID = c("m1", "m2", "m3", "m4"), admission_key = c("1", "2", "3", "4"),
     episode_start = at_time("2020-03-10 00:00:00"), episode_ed_key = c(NA, NA, NA, NA),
-    admission_end = at_time("2020-03-15 00:00:00"), stringsAsFactors = FALSE
+    admission_match = "starts near index", admission_end = at_time("2020-03-15 00:00:00"),
+    stringsAsFactors = FALSE
   )
   meds <- data.frame(
     StudyID = c("m1", "m2", "m3", "m3"), EncounterKey = c("9", "2", "9", "9"),
@@ -397,7 +402,8 @@ test_that("build_vp_cohort and summarise_vp_use describe infusions during the ad
     StudyID = c("c1", "c2", "c3"), first_burn_date = as.Date("2020-03-01"),
     index_date = as.Date("2020-03-02"), index_code = "T31.2x", index_group = c(2L, 2L, 3L),
     age_at_index = 40, entry_route = c("admission", "admission", "ED death"),
-    admission_key = c("1", "2", "3"),
+    admission_match = c("starts near index", "starts near index", "ED death"),
+    days_admission_to_index = c(1, 0, 0), admission_key = c("1", "2", "3"),
     admission_start = at_time("2020-03-02 00:00:00"),
     episode_start = at_time("2020-03-02 00:00:00"), ed_arrival_before_admission = FALSE,
     episode_ed_key = NA_character_,
@@ -429,6 +435,7 @@ test_that("build_vp_cohort and summarise_vp_use describe infusions during the ad
   expect_equal(pt$vp_bolus_any, c(FALSE, TRUE, FALSE))
   expect_equal(pt$died_in_hospital, c(FALSE, TRUE, TRUE))
   expect_equal(pt$length_of_stay_days, c(10, 10, 10))
+  expect_equal(pt$hours_admission_to_episode_start, c(0, 0, 0))
 
   s <- summarise_vp_use(pt)
   get <- function(section, variable, level) {
@@ -441,6 +448,8 @@ test_that("build_vp_cohort and summarise_vp_use describe infusions during the ad
   expect_equal(c(tt$median, tt$q1, tt$q3), c(1.75, 1.12, 2.38), tolerance = 0.01)
   expect_equal(get("by_index_group", "vasopressor_infusion", "group 2")$n, 1)
   expect_equal(get("other", "inotrope_any", "yes")$n, 1)
+  expect_equal(get("by_admission_match", "vasopressor_infusion", "starts near index")$n, 1)
+  expect_equal(get("by_admission_match", "vasopressor_infusion", "ED death")$n, 1)
 })
 
 write_vp_csv <- function(df, dir, name) {
@@ -553,12 +562,17 @@ test_that("run_utmb_vp_cohort writes the expected files from synthetic tables", 
   expect_equal(cohort$inotrope_any, c(TRUE, FALSE, FALSE))
   expect_equal(cohort$died_in_hospital, c(FALSE, FALSE, TRUE))
   expect_equal(cohort$first_burn_date, c("2020-03-01", "2020-03-01", "2020-03-02"))
+  expect_equal(cohort$admission_match, c("starts near index", "starts near index", "ED death"))
+  expect_equal(cohort$days_admission_to_index, c(0, 0, 0))
+  expect_equal(cohort$hours_admission_to_episode_start, c(0, 0, 0))
 
   breakdown <- read("exclusion_breakdown.csv")
-  expect_true(any(breakdown$step == 4 & breakdown$reason == "no hospital or ED encounter"))
+  expect_true(any(breakdown$step == 4 & breakdown$reason == "no inpatient admission near the burn"))
   expect_true(any(breakdown$step == 5 & grepl("^flag: ", breakdown$reason)))
   summary <- read("vasopressor_summary.csv")
   expect_equal(summary$n[summary$variable == "vasopressor_infusion" & summary$level == "any"], 2)
+  expect_equal(summary$n[summary$section == "by_admission_match" &
+                           summary$level == "starts near index"], 1)
 
   text <- readLines(file.path(run_dir, "summary.txt"))
   expect_true(any(grepl("PATIENT-LEVEL", text)))
@@ -580,4 +594,131 @@ test_that("run_utmb_vp_cohort needs a confirmed root and the required tables", {
   file.copy(file.path(data_dir, "diagnoses"), partial)
   expect_error(run_utmb_vp_cohort(partial, root, progress = function(...) NULL),
                "demographics, encounters, hospital_admissions, ed_visits")
+})
+
+held_cohort <- function(ids) {
+  data.frame(StudyID = ids, first_burn_date = as.Date("2020-03-10"),
+             index_date = as.Date("2020-03-10"), index_code = "T31.2", index_group = 2L,
+             age_at_index = 40, stringsAsFactors = FALSE)
+}
+
+held_enc <- data.frame(
+  StudyID = c("H1", "H2", "H2", "H3", "H3"), EncounterKey = c("1", "21", "22", "31", "32"),
+  DerivedEncounterStatus = "Complete", IsDerivedFromBilling = 0, AdmissionSource = NA,
+  ArrivalMeans = NA,
+  AdmissionInstant = c("2020-02-29 08:00:00", "2020-03-11 09:00:00", "2020-03-01 08:00:00",
+                       "2020-03-01 08:00:00", "2020-03-05 20:00:00"),
+  DischargeInstant = "2020-03-20 12:00:00", stringsAsFactors = FALSE
+)
+held_adm <- data.frame(
+  StudyID = c("H1", "H2", "H2", "H3", "H3"), EncounterKey = c("1", "21", "22", "31", "32"),
+  AdmissionDateKey = c("20200229", "20200311", "20200301", "20200301", "20200305"),
+  DischargeDateKey = "20200320", PatientClass = "Inpt", AdmissionSource = NA,
+  AdmissionOrigin = NA, DischargeDisposition = "Home", stringsAsFactors = FALSE
+)
+held_ed <- adm_ed[0, ]
+
+test_that("a stay that began earlier and contains the index date is kept with its own episode", {
+  res <- select_vp_admission(held_cohort("H1"), held_adm, held_enc, held_ed)
+  k <- res$kept
+  expect_equal(k$admission_match, "contains index")
+  expect_equal(k$entry_route, "admission")
+  expect_equal(k$admission_start, at_time("2020-02-29 08:00:00"))
+  expect_equal(k$episode_start, at_time("2020-03-10 00:00:00"))
+  expect_equal(k$days_admission_to_index, 10)
+  expect_false(k$ed_arrival_before_admission)
+  pt <- build_vp_cohort(k, data.frame(StudyID = "H1", DeathDate = NA), prior_meds()[0, ])
+  expect_equal(pt$admission_match, "contains index")
+  expect_equal(pt$hours_admission_to_episode_start, 232)
+})
+
+test_that("an admission starting in the window wins over a containing stay", {
+  k <- select_vp_admission(held_cohort("H2"), held_adm, held_enc, held_ed)$kept
+  expect_equal(k$admission_match, "starts near index")
+  expect_equal(k$admission_key, "21")
+  expect_equal(k$days_admission_to_index, -1)
+})
+
+test_that("of two containing stays the later-starting one is chosen", {
+  k <- select_vp_admission(held_cohort("H3"), held_adm, held_enc, held_ed)$kept
+  expect_equal(k$admission_match, "contains index")
+  expect_equal(k$admission_key, "32")
+  expect_equal(k$days_admission_to_index, 5)
+})
+
+test_that("a stay with a missing discharge contains the index and a finished one does not", {
+  adm <- held_adm[1, ]
+  adm$DischargeDateKey <- NA
+  expect_equal(select_vp_admission(held_cohort("H1"), adm, held_enc, held_ed)$kept$admission_match,
+               "contains index")
+  adm$DischargeDateKey <- "20200309"
+  res <- select_vp_admission(held_cohort("H1"), adm, held_enc, held_ed)
+  expect_equal(res$excluded$reason, "admission outside the window")
+})
+
+held_infusion <- function(time, key = "1") {
+  m <- med_row(SimpleGenericName = "norepinephrine", AdministrationRoute = "IV Infusion",
+               DoseUnit = "mcg/min", AdministrationAction = "New Bag")
+  m$StudyID <- "H1"
+  m$EncounterKey <- key
+  m$AdministrationInstant <- time
+  classify_vp_medications(m) # nolint: object_usage_linter.
+}
+
+test_that("in a containing stay earlier vasopressors are prior exposure, later ones exposure", {
+  cohort <- select_vp_admission(held_cohort("H1"), held_adm, held_enc, held_ed)$kept
+  before <- held_infusion("2020-03-05 12:00:00")
+  expect_equal(exclude_vp_prior_exposure(cohort, before)$excluded$StudyID, "H1")
+  after <- held_infusion("2020-03-10 15:00:00")
+  expect_equal(nrow(exclude_vp_prior_exposure(cohort, after)$kept), 1)
+  pt <- build_vp_cohort(cohort, data.frame(StudyID = "H1", DeathDate = NA), after)
+  expect_true(pt$vp_any)
+  expect_equal(pt$hours_arrival_to_first_vp, 15)
+  expect_false(pt$vp_started_before_admission)
+})
+
+test_that("an admission key match before the episode start does not count for a containing stay", {
+  held <- select_vp_admission(held_cohort("H1"), held_adm, held_enc, held_ed)$kept
+  early <- held_infusion("2020-03-05 12:00:00")
+  expect_equal(exclude_vp_no_med_record(held, early)$excluded$StudyID, "H1")
+  expect_equal(nrow(exclude_vp_no_med_record(held, held_infusion("2020-03-10 15:00:00"))$kept), 1)
+  built <- build_vp_cohort(held, data.frame(StudyID = "H1", DeathDate = NA), early)
+  expect_false(built$vp_any)
+  near <- select_vp_admission(held_cohort("H2"), held_adm, held_enc, held_ed)$kept
+  m <- held_infusion("2020-03-05 12:00:00", key = "21")
+  m$StudyID <- "H2"
+  expect_equal(nrow(exclude_vp_no_med_record(near, m)$kept), 1)
+})
+
+test_that("admission outside the window needs an Inpt row that neither starts near nor contains", {
+  far <- held_adm[1, ]
+  far$AdmissionDateKey <- "20200101"
+  far$DischargeDateKey <- "20200105"
+  res <- select_vp_admission(held_cohort("H1"), far, held_enc, held_ed)
+  expect_equal(res$excluded$reason, "admission outside the window")
+  none <- select_vp_admission(held_cohort("H1"), far[0, ], held_enc, held_ed)
+  expect_equal(none$excluded$reason, "no inpatient admission near the burn")
+})
+
+test_that("the flow figure is written from a flow and its exclusion reasons", {
+  dir <- local_output_dir()
+  flow <- data.frame(step = 1:3, step_name = c("Burn record in window", "Adults", "Not a transfer"),
+                     rule = "r", n_in = c(100, 90, 80), n_excluded = c(10, 10, 0),
+                     n_remaining = c(90, 80, 80), stringsAsFactors = FALSE)
+  reasons <- data.frame(step = c(1, 1, 2), reason = c("no record", "other reason", "age under 18"),
+                        n = c(3, 7, 10), stringsAsFactors = FALSE)
+  write_vp_flow_figure(dir, flow, reasons) # nolint: object_usage_linter.
+  expect_true(file.exists(file.path(dir, "figures", "cohort_flow.png")))
+  unlink(file.path(dir, "figures"), recursive = TRUE)
+  write_vp_flow_figure(dir, flow) # nolint: object_usage_linter.
+  expect_true(file.exists(file.path(dir, "figures", "cohort_flow.png")))
+})
+
+test_that("the transfer step shows one count per flagged field in the figure", {
+  res <- exclude_vp_transfers(transfer_cohort)
+  side <- vp_side_reasons(res) # nolint: object_usage_linter.
+  expect_equal(side$reason, c("transfer flag: encounters.AdmissionSource",
+                              "transfer flag: hospital_admissions.AdmissionSource",
+                              "transfer flag: hospital_admissions.AdmissionOrigin"))
+  expect_equal(side$n, c(2, 2, 1))
 })
