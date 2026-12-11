@@ -91,6 +91,25 @@ test_that("masking uses per-site rows", {
   expect_false(any(is.na(masked$age_years[-idx])))
 })
 
+test_that("a masked other vasopressor value still counts as another vasopressor given", {
+  d <- syn
+  d$other_vp_24h[2] <- "Noradrenalin typo"
+  d$other_vp_24_48h[2] <- NA
+  qc <- run_qc(d, cb, rng)
+  masked <- mask_flagged_values(d, localise_finding_rows(qc$findings, d))
+  expect_true(is.na(masked$other_vp_24h[2]))
+  expect_equal(derive_analysis_variables(masked)$any_other_vp_48h[2], "No")
+  out <- derive_analysis_variables(masked, unmasked = d)
+  expect_equal(out$any_other_vp_48h[2], "Yes")
+  expect_true(is.na(out$other_vp_24h[2]))
+  expect_equal(out$any_other_vp_48h[-2],
+               derive_analysis_variables(masked)$any_other_vp_48h[-2])
+  ne <- out$any_ne_48h[2]
+  if (!is.na(ne)) {
+    expect_equal(out$vasopressor_type[2], if (ne == "Yes") "NE and other" else "Other only")
+  }
+})
+
 test_that("derive_analysis_variables does the arithmetic", {
   d <- data.frame(
     site = "A", admission_weight_kg = c(80, 100, 0), tbsa_burned_pct = c(40, 20, 30),

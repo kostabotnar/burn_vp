@@ -228,7 +228,8 @@ qc_category_rules <- function(codebook) {
   lapply(rows, function(i) {
     nm <- codebook$name[i]
     allowed <- qc_levels(codebook, nm)
-    split_list <- nm == "comorbidities_list"
+    # drug_list_columns lives in R/codebook.R, which lintr does not see from this file.
+    split_list <- nm %in% c("comorbidities_list", drug_list_columns) # nolint: object_usage_linter.
     qc_rule(qc_position_id("CAT", codebook, nm), "category", "error",
             sprintf("%s holds a value outside the allowed values (%s)%s.", nm,
                     paste(allowed, collapse = ", "),

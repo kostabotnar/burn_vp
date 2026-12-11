@@ -52,3 +52,6 @@ read_codebook <- function(path) {
   cb$key_variable <- as.logical(cb$key_variable)
   cb[order(cb$position), , drop = FALSE]
 }
+
+# Columns whose cell can name several drugs. "No" or "None" there means no drug was given.
+drug_list_columns <- c("other_vp_24h", "other_vp_24_48h")

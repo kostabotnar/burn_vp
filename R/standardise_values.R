@@ -2,9 +2,11 @@
 # being standardised (case-insensitive), so the table is safe to apply to every column.
 categorical_synonyms <- data.frame(
   synonym = c("m", "mann", "man", "f", "k", "kvinne", "woman",
-              "noradrenaline", "adrenaline", "phenylephrine", "phenylepinephrine", "dobutamin"),
+              "noradrenaline", "adrenaline", "adrenalin", "phenylephrine", "phenylepinephrine",
+              "dobutamin", "ephedrin"),
   target = c("Male", "Male", "Male", "Female", "Female", "Female", "Female",
-             "Norepinephrine", "Epinephrine", "Phenylephrine", "Phenylephrine", "Dobutamine"),
+             "Norepinephrine", "Epinephrine", "Epinephrine", "Phenylephrine", "Phenylephrine",
+             "Dobutamine", "Ephedrine"),
   stringsAsFactors = FALSE
 )
 
@@ -72,8 +74,9 @@ empty_unmapped <- function() {
 
 # Recodes values in `data` according to the codebook types and returns it with attributes
 # `recode_log` (row, column, raw_value, new_value, rule) and `unmapped_values` (row, column,
-# raw_value). Row is the row index in `data`. For comorbidities_list, one unmapped row is
-# recorded per unmatched item, with the item as raw_value.
+# raw_value). Row is the row index in `data`. For the list columns (comorbidities_list and
+# drug_list_columns), one unmapped row is recorded per unmatched item, with the item as
+# raw_value. A cell that is only "No" or "None" in drug_list_columns becomes NA (rule no_drug).
 standardise_values <- function(data, codebook) {
   acc <- new.env()
   acc$logs <- list()
@@ -98,13 +101,22 @@ standardise_values <- function(data, codebook) {
     if (!col %in% names(data) || !is.character(data[[col]])) next
     x <- data[[col]]
     present <- which(!is.na(x))
+    # drug_list_columns lives in R/codebook.R, which lintr does not see from this file.
+    is_drug_list <- col %in% drug_list_columns # nolint: object_usage_linter.
+    if (is_drug_list && type == "categorical") {
+      none <- present[normalise_key(x[present]) %in% c("no", "none")]
+      add_log(none, col, x[none], NA_character_, "no_drug")
+      x[none] <- NA_character_
+      data[[col]] <- x
+      present <- setdiff(present, none)
+    }
     if (length(present) == 0) next
     levels <- if (is.na(codebook$allowed_values[i])) {
       character()
     } else {
       strsplit(codebook$allowed_values[i], "|", fixed = TRUE)[[1]]
     }
-    is_list <- col == "comorbidities_list"
+    is_list <- col == "comorbidities_list" || is_drug_list
 
     if (type == "text") {
       new <- collapse_space(x[present])
