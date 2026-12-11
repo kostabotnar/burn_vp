@@ -342,13 +342,6 @@ qc_derived_rules <- function() {
               p <- qc_baux_parts(d)
               p$off_plain & !(p$inhalation & !p$off_revised)
             }),
-    qc_rule("DER_004", "derived", "info",
-            "Baux equals the revised Baux (age + TBSA + 17 for inhalation injury), not age + TBSA.",
-            c("baux_admission", "age_years", "tbsa_burned_pct", "inhalation_injury"),
-            function(d) {
-              p <- qc_baux_parts(d)
-              p$inhalation & p$off_plain & !p$off_revised
-            }),
     qc_rule("DER_005", "derived", "error",
             "The comorbidity list does not agree with the comorbidity Yes/No columns.",
             c("comorbidities_list", names(qc_comorbidity_flags)), qc_comorbidity_mismatch),
@@ -533,9 +526,17 @@ qc_vasopressor_rules <- function() {
     drug <- paste0("other_vp_", window)
     dose <- paste0("peak_other_vp_", window, "_ug_kg_min")
     qc_rule(id, "vasopressor", "error",
-            sprintf("Other vasopressor %s and its peak dose are not both recorded or both blank.",
-                    window),
-            c(drug, dose), function(d) is.na(qc_chr(d, drug)) != is.na(qc_num(d, dose)))
+            sprintf(paste("Other vasopressor %s and its peak dose are not both recorded or both",
+                          "blank. A blank peak dose is accepted when every drug is Ephedrine",
+                          "(given as boluses)."), window),
+            c(drug, dose), function(d) {
+              listed <- qc_chr(d, drug)
+              items <- strsplit(ifelse(is.na(listed), "", listed), ", ", fixed = TRUE)
+              only_ephedrine <- vapply(items, function(i) length(i) > 0 && all(i == "Ephedrine"),
+                                       logical(1))
+              missing_dose <- is.na(qc_num(d, dose))
+              (is.na(listed) != missing_dose) & !(only_ephedrine & missing_dose)
+            })
   }
   c(
     list(
@@ -598,6 +599,12 @@ qc_recorded <- function(col, d) {
   if (grepl("_dates?$", col)) !is.na(qc_date(d, col)) else qc_nonzero(qc_num(d, col))
 }
 
+# A delay of 48 h or more is consistent with a No flag (the first dose came after the window).
+qc_recorded_before_48h <- function(col, d) {
+  x <- qc_num(d, col)
+  !is.na(x) & x < 48
+}
+
 qc_units_rules <- function(first_number, product) {
   units <- paste0(product, "_48h_units")
   pre <- paste0(product, "_pre_icu")
@@ -609,9 +616,14 @@ qc_units_rules <- function(first_number, product) {
             sprintf("%s before ICU is Yes but %s 48h units are 0.", label, label), c(pre, units),
             function(d) qc_flag(d, pre) & !(qc_num(d, units) > 0)),
     qc_rule(id(1), "gating", "error",
-            sprintf("%s delay is recorded but %s 48h units are 0.", label, label),
+            sprintf(paste("%s 48h units are 0 and the %s delay is below 48 h. A delay of 48 h or",
+                          "more with 0 units is consistent (first transfusion after the window)."),
+                    label, label),
             c(units, delay),
-            function(d) qc_gate(qc_num(d, units) == 0, !is.na(qc_num(d, delay)))),
+            function(d) {
+              hours <- qc_num(d, delay)
+              qc_gate(qc_num(d, units) == 0, !is.na(hours) & hours < 48)
+            }),
     qc_rule(id(2), "gating", "warning",
             sprintf("%s 48h units are above 0 but the %s delay is missing.", label, label),
             c(units, delay),
@@ -637,7 +649,8 @@ qc_gating_rules <- function() {
   )
   rules <- c(
     rules,
-    qc_dependent_rules(4, "albumin_48h", "albumin_delay_h", qc_recorded, "an albumin delay"),
+    qc_dependent_rules(4, "albumin_48h", "albumin_delay_h", qc_recorded_before_48h,
+                       "an albumin delay below 48 h"),
     list(qc_rule("GAT_006", "gating", "error",
                  "Venofundin 48h = Yes does not match a Venofundin volume above 0.",
                  c("venofundin_48h", "venofundin_48h_ml"), function(d) {
