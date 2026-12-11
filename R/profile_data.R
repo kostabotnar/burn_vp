@@ -166,8 +166,9 @@ rate_if_flag <- function(rate, flag) {
 
 # Fluid columns for 24h and 48h are treated as cumulative from the burn. Albumin is not part of
 # crystalloids or total fluids. Blank "other vasopressor" columns mean none was given.
-# Adds columns and leaves every existing column unchanged.
-derive_analysis_variables <- function(data) {
+# Adds columns and leaves every existing column unchanged. `unmasked` holds the same rows before
+# mask_flagged_values(); only the other vasopressor flag reads it.
+derive_analysis_variables <- function(data, unmasked = data) {
   weight <- as.numeric(col_or_na(data, "admission_weight_kg"))
   tbsa <- as.numeric(col_or_na(data, "tbsa_burned_pct"))
   for (w in c("24h", "48h")) {
@@ -194,8 +195,9 @@ derive_analysis_variables <- function(data) {
   rate2448 <- rate_if_flag(as.numeric(col_or_na(data, "peak_ne_24_48h_ug_kg_min")), ne2448)
   data$peak_ne_48h <- pmax(rate24, rate2448, na.rm = TRUE)
 
-  other24 <- col_or_na(data, "other_vp_24h", NA_character_)
-  other2448 <- col_or_na(data, "other_vp_24_48h", NA_character_)
+  # A drug name that failed the category rule is masked, but the patient still got a drug.
+  other24 <- col_or_na(unmasked, "other_vp_24h", NA_character_)
+  other2448 <- col_or_na(unmasked, "other_vp_24_48h", NA_character_)
   data$any_other_vp_48h <- ifelse(!is.na(other24) | !is.na(other2448), "Yes", "No")
   data$peak_other_vp_48h <- pmax(
     as.numeric(col_or_na(data, "peak_other_vp_24h_ug_kg_min")),

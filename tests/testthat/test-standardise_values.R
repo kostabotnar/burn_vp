@@ -94,6 +94,33 @@ test_that("comorbidity lists are split, de-duplicated and ordered by allowed val
   expect_equal(unm$raw_value, "Asthma")
 })
 
+test_that("other vasopressor cells are lists; Adrenalin and Ephedrin are synonyms", {
+  cb <- std_codebook()
+  cb$allowed_values[4] <- "Epinephrine|Vasopressin|Ephedrine|Others"
+  d <- std_data(other_vp_24h = c("Vasopressin, Adrenalin", "Ephedrine", "ephedrin; vasopressin",
+                                 "Vasopressin, Noradrenalin"))
+  res <- standardise_values(d, cb)
+  expect_equal(res$other_vp_24h, c("Epinephrine, Vasopressin", "Ephedrine",
+                                   "Vasopressin, Ephedrine", "Vasopressin, Noradrenalin"))
+  expect_equal(attr(res, "unmapped_values")$raw_value, "Noradrenalin")
+})
+
+test_that("No and None in an other vasopressor column become NA and are logged", {
+  d <- std_data(other_vp_24h = c("No", " none ", "NONE", "Ephedrine", NA),
+                gender = c("No", "None", NA, NA, NA))
+  cb <- std_codebook()
+  cb$allowed_values[4] <- "Epinephrine|Ephedrine|Others"
+  res <- standardise_values(d, cb)
+  expect_equal(res$other_vp_24h, c(NA, NA, NA, "Ephedrine", NA))
+  log <- attr(res, "recode_log")
+  expect_equal(log$row, 1:3)
+  expect_equal(log$raw_value, c("No", " none ", "NONE"))
+  expect_true(all(is.na(log$new_value)))
+  expect_true(all(log$rule == "no_drug"))
+  expect_false("other_vp_24h" %in% attr(res, "unmapped_values")$column)
+  expect_equal(res$gender, c("No", "None", NA, NA, NA))
+})
+
 test_that("text columns are trimmed and whitespace collapsed only", {
   res <- standardise_values(std_data(note = c("  a   b ", "Yes", "x\t\ny", NA)), std_codebook())
   expect_equal(res$note, c("a b", "Yes", "x y", NA))
@@ -144,6 +171,18 @@ test_that("the project codebook has the Phenylephrine level", {
   levels <- strsplit(cb$allowed_values[cb$name == "other_vp_24h"], "|", fixed = TRUE)[[1]]
   expect_true("Phenylephrine" %in% levels)
   expect_false("Phenylepinephrine" %in% levels)
+})
+
+test_that("the project codebook allows Ephedrine for both other vasopressor columns", {
+  cb <- read_codebook(testthat::test_path("..", "..", "metadata", "codebook.csv"))
+  for (nm in c("other_vp_24h", "other_vp_24_48h")) {
+    levels <- strsplit(cb$allowed_values[cb$name == nm], "|", fixed = TRUE)[[1]]
+    expect_true("Ephedrine" %in% levels)
+  }
+  d <- std_data(other_vp_24h = "Ephedrine")
+  cb2 <- std_codebook()
+  cb2$allowed_values[4] <- cb$allowed_values[cb$name == "other_vp_24h"]
+  expect_equal(standardise_values(d, cb2)$other_vp_24h, "Ephedrine")
 })
 
 test_that("clean synthetic data passes through unchanged", {

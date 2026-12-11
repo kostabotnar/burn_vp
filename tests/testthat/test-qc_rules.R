@@ -146,6 +146,13 @@ test_that("category rules flag values outside the allowed values", {
   expect_identical(check("CAT_004", data.frame(comorbidities_list = comorb)), pass_fail_na)
 })
 
+test_that("other vasopressor cells are split on the list separator", {
+  vp <- c("Ephedrine", "Epinephrine, Vasopressin", "Vasopressin, Noradrenalin", NA)
+  expect_identical(check("CAT_133", data.frame(other_vp_24h = vp)), c(FALSE, FALSE, TRUE, NA))
+  expect_identical(check("CAT_134", data.frame(other_vp_24_48h = vp)), c(FALSE, FALSE, TRUE, NA))
+  expect_match(rules[["CAT_133"]]$description, "after splitting the list", fixed = TRUE)
+})
+
 test_that("range rules use qc_ranges.csv", {
   expect_identical(check("RNG_002", data.frame(age_years = c(40, 150, NA))), pass_fail_na)
   expect_identical(check("RNG_026", data.frame(tbsa_burned_pct = c(100, 100.5, NA))),
@@ -258,6 +265,10 @@ test_that("vasopressor rules check NE flags, doses, delay and other vasopressors
   other <- data.frame(other_vp_24h = c("Vasopressin", "Vasopressin", NA),
                       peak_other_vp_24h_ug_kg_min = c(0.03, NA, NA))
   expect_identical(check("VAS_009", other), c(FALSE, TRUE, FALSE))
+  # "No" is recoded to NA by standardise_values(), so a "No" row with a blank dose is a pass.
+  no_drug <- data.frame(other_vp_24h = c(NA, "Ephedrine"),
+                        peak_other_vp_24h_ug_kg_min = c(NA, 0.05))
+  expect_identical(check("VAS_009", no_drug), c(FALSE, FALSE))
 })
 
 test_that("gating rules check flags against volumes, dates and counts", {
