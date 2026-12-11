@@ -2,7 +2,7 @@
 1,"Patient ID","Demographics","patient_id","text",NA,NA,NA,NA,FALSE,NA
 2,"Age (years)","Demographics","age_years","numeric","years",NA,"admission","Age",TRUE,NA
 3,"Gender","Demographics","gender","categorical",NA,"Male|Female|Others",NA,"Gender",TRUE,NA
-4,"Comorbidities","Demographics","comorbidities_list","categorical",NA,"Hypertension|Diabetes|Coronary artery disease|Chronic kidney disease|Dialysis dependent CKD|Congestive heart failure|Peripheral vascular disease|Stroke|Chronic obstructive pulmonary disease|Cirrhosis|Cancer|Immunosuppression|Psychiatry|Alcohol or opioid addiction","pre-burn","Co-morbidities",FALSE,"Comma separated list, so a cell can hold several levels; QC must split it. Duplicates the comorbidity flag columns, so consistency should be checked."
+4,"Comorbidities","Demographics","comorbidities_list","categorical",NA,"Hypertension|Diabetes|Coronary artery disease|Chronic kidney disease|Dialysis dependent CKD|Congestive heart failure|Peripheral vascular disease|Stroke|Chronic obstructive pulmonary disease|Cirrhosis|Cancer|Immunosuppression|Psychiatry|Alcohol or opioid addiction|Others","pre-burn","Co-morbidities",FALSE,"Comma separated list, so a cell can hold several levels; QC must split it. Duplicates the comorbidity flag columns, so consistency should be checked."
 5,"Hypertension","Demographics","hypertension","binary",NA,"Yes|No","pre-burn","Co-morbidities",TRUE,NA
 6,"Diabetes","Demographics","diabetes","binary",NA,"Yes|No","pre-burn","Co-morbidities",TRUE,NA
 7,"Coronary artery disease","Demographics","coronary_artery_disease","binary",NA,"Yes|No","pre-burn","Co-morbidities",TRUE,NA

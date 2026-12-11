@@ -42,7 +42,7 @@ spec_text <- paste0("
 patient_id|x|.|.|.
 age_years|n|Age|.|.
 gender|c|Gender|Male;Female;Others|.
-comorbidities_list|c|Co-morbidities|Hypertension;Diabetes;Coronary artery disease;Chronic kidney disease;Dialysis dependent CKD;Congestive heart failure;Peripheral vascular disease;Stroke;Chronic obstructive pulmonary disease;Cirrhosis;Cancer;Immunosuppression;Psychiatry;Alcohol or opioid addiction|Comma separated list, so a cell can hold several levels; QC must split it. Duplicates the comorbidity flag columns, so consistency should be checked.
+comorbidities_list|c|Co-morbidities|Hypertension;Diabetes;Coronary artery disease;Chronic kidney disease;Dialysis dependent CKD;Congestive heart failure;Peripheral vascular disease;Stroke;Chronic obstructive pulmonary disease;Cirrhosis;Cancer;Immunosuppression;Psychiatry;Alcohol or opioid addiction;Others|Comma separated list, so a cell can hold several levels; QC must split it. Duplicates the comorbidity flag columns, so consistency should be checked.
 hypertension|b|Co-morbidities|.|.
 diabetes|b|Co-morbidities|.|.
 coronary_artery_disease|b|Co-morbidities|.|.
