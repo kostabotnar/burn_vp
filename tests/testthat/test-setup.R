@@ -120,19 +120,26 @@ test_that("setup_lock_r_version reads the R version from renv.lock", {
   expect_true(is.na(setup_lock_r_version(root)))
 })
 
-test_that("setup_check_r_version separates match, patch difference and minor difference", {
+test_that("setup_check_r_version accepts the locked version or newer and rejects older", {
   ok <- setup_check_r_version("4.5.2", "4.5.2")
   expect_equal(ok$status, "ok")
   patch <- setup_check_r_version("4.5.2", "4.5.1")
   expect_equal(patch$status, "warning")
   expect_match(patch$message, "4.5.1")
-  minor <- setup_check_r_version("4.5.2", "4.4.3")
-  expect_equal(minor$status, "fail")
-  expect_match(minor$message, "needs R 4.5. This computer has R 4.4.3", fixed = TRUE)
-  expect_match(minor$message, "Please contact the project team", fixed = TRUE)
-  expect_no_match(minor$message, "install", ignore.case = TRUE)
-  expect_equal(setup_check_r_version("4.5.2", "4.6.0")$status, "fail")
-  expect_equal(setup_check_r_version("4.5.2", "5.5.2")$status, "fail")
+  older <- setup_check_r_version("4.5.2", "4.4.3")
+  expect_equal(older$status, "fail")
+  expect_match(older$message, "needs R 4.5 or newer. This computer has R 4.4.3", fixed = TRUE)
+  expect_match(older$message, "Please contact the project team", fixed = TRUE)
+  expect_no_match(older$message, "install", ignore.case = TRUE)
+  expect_equal(setup_check_r_version("4.5.2", "3.6.3")$status, "fail")
+  for (newer in c("4.6.0", "4.6.1", "4.10.0", "5.0.0", "5.5.2")) {
+    res <- setup_check_r_version("4.5.2", newer)
+    expect_equal(res$status, "note")
+    expect_match(res$message, paste0("you have R ", newer), fixed = TRUE)
+    expect_match(res$message, "built with R 4.5.2", fixed = TRUE)
+    expect_match(res$message, "newer versions are accepted", fixed = TRUE)
+  }
+  expect_equal(setup_check_r_version("4.10.0", "4.9.3")$status, "fail")
   expect_equal(setup_check_r_version(NA_character_, "4.5.2")$status, "warning")
 })
 
