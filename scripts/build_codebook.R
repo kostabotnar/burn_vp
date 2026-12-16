@@ -42,7 +42,7 @@ spec_text <- paste0("
 patient_id|x|.|.|.
 age_years|n|Age|.|.
 gender|c|Gender|Male;Female;Others|.
-comorbidities_list|c|Co-morbidities|Hypertension;Diabetes;Coronary artery disease;Chronic kidney disease;Dialysis dependent CKD;Congestive heart failure;Peripheral vascular disease;Stroke;Chronic obstructive pulmonary disease;Cirrhosis;Cancer;Immunosuppression;Psychiatry;Alcohol or opioid addiction|Comma separated list, so a cell can hold several levels; QC must split it. Duplicates the comorbidity flag columns, so consistency should be checked.
+comorbidities_list|c|Co-morbidities|Hypertension;Diabetes;Coronary artery disease;Chronic kidney disease;Dialysis dependent CKD;Congestive heart failure;Peripheral vascular disease;Stroke;Chronic obstructive pulmonary disease;Cirrhosis;Cancer;Immunosuppression;Psychiatry;Alcohol or opioid addiction;Others|Comma separated list, so a cell can hold several levels; QC must split it. Duplicates the comorbidity flag columns, so consistency should be checked.
 hypertension|b|Co-morbidities|.|.
 diabetes|b|Co-morbidities|.|.
 coronary_artery_disease|b|Co-morbidities|.|.
@@ -171,8 +171,8 @@ ne_delay_h|n|Delay of NE|.|.
 peak_ne_24h_ug_kg_min|n|Maximum infusion rate|.|.
 peak_ne_24_48h_ug_kg_min|n|Maximum infusion rate|.|.
 total_ne_48h_ug_kg|n|.|.|Not in the dictionary.
-other_vp_24h|c|Types of vasopressors|Epinephrine;Phenylephrine;Vasopressin;Dobutamine;Dopamine;Others|Levels from the dictionary. The level is spelled Phenylephrine here; the dictionary has the typo Phenylepinephrine. Template example uses other names (for example Ephedrine), so later recoding is needed. May hold several drugs.
-other_vp_24_48h|c|Types of vasopressors|Epinephrine;Phenylephrine;Vasopressin;Dobutamine;Dopamine;Others|Same notes as other_vp_24h. Level spelled Phenylephrine (dictionary typo Phenylepinephrine corrected).
+other_vp_24h|c|Types of vasopressors|Epinephrine;Phenylephrine;Vasopressin;Dobutamine;Dopamine;Ephedrine;Others|Levels from the dictionary plus Ephedrine, which sites report. The level is spelled Phenylephrine here; the dictionary has the typo Phenylepinephrine. The cell may list several drugs separated by a comma or semicolon. No or None means no other vasopressor and is recoded to blank.
+other_vp_24_48h|c|Types of vasopressors|Epinephrine;Phenylephrine;Vasopressin;Dobutamine;Dopamine;Ephedrine;Others|Same notes as other_vp_24h (several drugs allowed, No or None means none). Level spelled Phenylephrine (dictionary typo Phenylepinephrine corrected).
 peak_other_vp_24h_ug_kg_min|n|Maximum infusion rate|.|Unclear which drug the rate refers to when several are given.
 peak_other_vp_24_48h_ug_kg_min|n|Maximum infusion rate|.|Unclear which drug the rate refers to when several are given.
 days_on_vp|n|.|.|Header has no unit; days assumed. Not in the dictionary.

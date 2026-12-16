@@ -2,11 +2,20 @@
 # being standardised (case-insensitive), so the table is safe to apply to every column.
 categorical_synonyms <- data.frame(
   synonym = c("m", "mann", "man", "f", "k", "kvinne", "woman",
-              "noradrenaline", "adrenaline", "phenylephrine", "phenylepinephrine", "dobutamin"),
+              "noradrenaline", "adrenaline", "adrenalin", "phenylephrine", "phenylepinephrine",
+              "dobutamin", "ephedrin", "others (leave comment)"),
   target = c("Male", "Male", "Male", "Female", "Female", "Female", "Female",
-             "Norepinephrine", "Epinephrine", "Phenylephrine", "Phenylephrine", "Dobutamine"),
+             "Norepinephrine", "Epinephrine", "Epinephrine", "Phenylephrine", "Phenylephrine",
+             "Dobutamine", "Ephedrine", "Others"),
   stringsAsFactors = FALSE
 )
+
+# A cell holding only one of these words means "no value" in binary and categorical columns.
+not_available_words <- c("not available", "n/a", "na", "unknown", "not known")
+
+# Numeric columns where a fraction between 0 (excluded) and 1 is a percentage written as a
+# fraction (0.43 for 43 %).
+fraction_pct_columns <- "hematocrit_0_24h_pct"
 
 binary_map <- c(
   yes = "Yes", y = "Yes", ja = "Yes", j = "Yes", true = "Yes", "1" = "Yes",
@@ -60,6 +69,11 @@ split_list_cell <- function(cell, levels) {
   list(value = paste(c(known, other), collapse = ", "), unmapped = other)
 }
 
+level_keys <- function(codebook, i) {
+  if (is.na(codebook$allowed_values[i])) return(character())
+  normalise_key(strsplit(codebook$allowed_values[i], "|", fixed = TRUE)[[1]])
+}
+
 empty_recode_log <- function() {
   data.frame(row = integer(), column = character(), raw_value = character(),
              new_value = character(), rule = character(), stringsAsFactors = FALSE)
@@ -72,8 +86,12 @@ empty_unmapped <- function() {
 
 # Recodes values in `data` according to the codebook types and returns it with attributes
 # `recode_log` (row, column, raw_value, new_value, rule) and `unmapped_values` (row, column,
-# raw_value). Row is the row index in `data`. For comorbidities_list, one unmapped row is
-# recorded per unmatched item, with the item as raw_value.
+# raw_value). Row is the row index in `data`. For the list columns (comorbidities_list and
+# drug_list_columns), one unmapped row is recorded per unmatched item, with the item as
+# raw_value. A cell that is only "No" or "None" in drug_list_columns becomes NA (rule no_drug),
+# and in comorbidities_list too (rule no_item). A binary or categorical cell that is only
+# "Not available", "N/A", "NA", "Unknown" or "Not known" becomes NA (rule not_available).
+# Fractions in fraction_pct_columns are multiplied by 100 (rule fraction_to_pct).
 standardise_values <- function(data, codebook) {
   acc <- new.env()
   acc$logs <- list()
@@ -95,16 +113,46 @@ standardise_values <- function(data, codebook) {
   for (i in seq_len(nrow(codebook))) {
     col <- codebook$name[i]
     type <- codebook$type[i]
-    if (!col %in% names(data) || !is.character(data[[col]])) next
+    if (!col %in% names(data)) next
+    if (is.numeric(data[[col]])) {
+      if (col %in% fraction_pct_columns) {
+        v <- data[[col]]
+        frac <- which(!is.na(v) & v > 0 & v <= 1)
+        add_log(frac, col, as.character(v[frac]), as.character(round(v[frac] * 100, 10)),
+                "fraction_to_pct")
+        v[frac] <- round(v[frac] * 100, 10)
+        data[[col]] <- v
+      }
+      next
+    }
+    if (!is.character(data[[col]])) next
     x <- data[[col]]
     present <- which(!is.na(x))
+    # drug_list_columns lives in R/codebook.R, which lintr does not see from this file.
+    is_drug_list <- col %in% drug_list_columns # nolint: object_usage_linter.
+    blank_rule <- if (is_drug_list) "no_drug" else if (col == "comorbidities_list") "no_item"
+    if (!is.null(blank_rule) && type == "categorical") {
+      none <- present[normalise_key(x[present]) %in% c("no", "none")]
+      add_log(none, col, x[none], NA_character_, blank_rule)
+      x[none] <- NA_character_
+      data[[col]] <- x
+      present <- setdiff(present, none)
+    }
+    na_free <- !any(level_keys(codebook, i) %in% not_available_words)
+    if (type %in% c("binary", "categorical") && na_free) {
+      na_cells <- present[normalise_key(x[present]) %in% not_available_words]
+      add_log(na_cells, col, x[na_cells], NA_character_, "not_available")
+      x[na_cells] <- NA_character_
+      data[[col]] <- x
+      present <- setdiff(present, na_cells)
+    }
     if (length(present) == 0) next
     levels <- if (is.na(codebook$allowed_values[i])) {
       character()
     } else {
       strsplit(codebook$allowed_values[i], "|", fixed = TRUE)[[1]]
     }
-    is_list <- col == "comorbidities_list"
+    is_list <- col == "comorbidities_list" || is_drug_list
 
     if (type == "text") {
       new <- collapse_space(x[present])

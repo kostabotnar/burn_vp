@@ -116,9 +116,10 @@ start_burn_vp <- function(script_dir, is_interactive = interactive(),
   version_check <- check_r_version(locked)
   if (identical(version_check$status, "fail")) {
     needed <- if (is.na(locked)) "another version" else sub("^([0-9]+\\.[0-9]+).*$", "\\1", locked)
-    stop("This tool needs R ", needed, ", but this R is version ", as.character(r_version), ". ",
-         "Close R and open R ", needed, " from the Start menu, then try again. If R ", needed,
-         " is not on this computer, please contact the project team. Nothing was changed.",
+    stop("This tool needs R ", needed, " or newer, but this R is version ",
+         as.character(r_version), ". Close R and open R ", needed, " or newer from the Start ",
+         "menu, then try again. If R ", needed, " or newer is not on this computer, please ",
+         "contact the project team. Nothing was changed.",
          call. = FALSE)
   }
   if (version_check$status %in% c("warning", "note")) say(version_check$message, "\n")

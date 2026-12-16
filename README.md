@@ -4,11 +4,11 @@ Comparison of vasopressor use in patients with severe burns.
 
 ## Installation on Windows
 
-You need Windows, R 4.5 (any 4.5.x version) and an internet connection. You do not install or change R. The start file checks the R version. If it is not 4.5, it stops and names the version it found. Then close R and open R 4.5 from the Start menu (see step 1). If R 4.5 is not on your computer, contact the project team.
+You need Windows, R 4.5 or newer (tested with 4.5.2 and 4.6.1) and an internet connection. You do not install or change R. The start file checks the R version. If it is older than 4.5, it stops and names the version it found. Then close R and open R 4.5 or newer from the Start menu (see step 1). If R 4.5 or newer is not on your computer, contact the project team. After you install a new R version (for example when moving from 4.5 to 4.6), the one-time setup runs again, because packages are installed separately for each R version.
 
 Before you start, the project folder must be on your own computer, for example in `C:\burn_vp`. Use a short path. Do not use OneDrive.
 
-1. Open R (Rgui) 4.5 from the Start menu. The entry is named like "R x64 4.5.2". If the Start menu lists more than one R version, choose the 4.5 one.
+1. Open R (Rgui) 4.5 or newer from the Start menu. The entry is named like "R x64 4.5.2" or "R x64 4.6.1". If the Start menu lists more than one R version, choose one that is 4.5 or newer.
 2. In R, choose File, then Source R code..., and select `start_burn_vp.R` in the project folder.
 3. The first time, a setup window opens. It explains the one-time setup. Click Start setup. The setup takes several minutes and needs internet. Do not close R. Cancel (or closing the window) stops without changing anything; to run the setup later, repeat steps 1 and 2.
 4. The window shows the current step, a progress bar and everything the setup prints, so you do not need to watch the R console. During the longest step ("Installing packages") the window can look still for a while. Wait until it says Setup complete.
@@ -41,7 +41,7 @@ This section is for the project team (developers). Workstations at Norway Burnin
 
 1. Open Command Prompt (press Windows, type `cmd`, press Enter).
 2. Go to the project folder, for example `cd C:\burn_vp`.
-3. Run the pipeline. Replace `4.5.2` with your R 4.5 version if it differs, and use your own file name:
+3. Run the pipeline. Replace `4.5.2` with your R version (4.5 or newer) if it differs, and use your own file name:
 
    ```
    "C:\Program Files\R\R-4.5.2\bin\Rscript.exe" scripts\run_qc_pipeline.R NBC=data\raw\NBC.xlsx
@@ -87,6 +87,16 @@ Burn records are `diagnoses` rows with ICD-10-CM `T31.*` or ICD-9-CM `948.*`. Th
 
 `index_events.csv` in the run folder is patient-level (one row per StudyID, with index date, code, encounter and age). It stays in `output/`, which is ignored by version control, and must not be shared. All other files are aggregate counts. The functions are in `R/utmb/burn_index.R`.
 
+## Vasopressor cohort in the UTMB data
+
+```
+Rscript scripts/utmb/vp_cohort.R [--data <folder>] [--label <text>] [--window-pad-days <n>]
+```
+
+Builds a cohort of adult burn patients for a study of vasopressor use and reports the patient flow. The steps are: a burn record in the index window (`--window-pad-days` default 30), an index event coded at 20% or more of body surface area, age 18 or older, an acute inpatient admission (the earliest one starting from one day before to two days after the index date, else the latest-starting inpatient stay that began earlier and contains the index date, else an ED death in the same window; the kind is written as `admission_match`), no transfer, no vasopressor in the 30 days before the episode start, and a medication record from the episode start to discharge. The episode start is hospital arrival (an ED arrival just before the admission counts as arrival, so vasopressors started in the ED count as exposure); for a stay that contains the index date it is the later of the admission start and midnight of the index date, so vasopressors given earlier in the stay count as prior exposure, not as exposure. Vasopressor exposure is an infusion of norepinephrine, epinephrine, vasopressin, phenylephrine, dopamine or angiotensin II; boluses, midodrine and inotropes are reported separately. The run uses de-identified data only (see below) and writes `output/utmb/vp_cohort_<date>_<time>[_<label>]/` with `cohort_flow.csv`, `exclusion_breakdown.csv`, `vasopressor_summary.csv`, `figures/cohort_flow.png` (excluded counts with their reasons beside each step) and `summary.txt`.
+
+`cohort.csv` and `excluded_patients.csv` in the run folder are patient-level (one row per StudyID). They stay in `output/` and must not be shared. The functions are in `R/utmb/vp_cohort.R`.
+
 ## De-identifying the UTMB data
 
 ```
@@ -120,4 +130,4 @@ Patient-level data must stay out of version control. Only code and de-identified
 
 ## Requirements
 
-R 4.5 (any 4.5.x version). Packages are pinned in `renv.lock`. Windows users: see "Installation on Windows" above. Developers: run `renv::restore()` after cloning.
+R 4.5 or newer (tested with 4.5.2 and 4.6.1). Packages are pinned in `renv.lock`. Windows users: see "Installation on Windows" above. Developers: run `renv::restore()` after cloning.

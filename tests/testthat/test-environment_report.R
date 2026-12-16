@@ -369,7 +369,7 @@ report_text <- function(fake) {
 test_that("the report lists the project packages and not the old key packages", {
   fake <- make_fake()
   text <- report_text(fake)
-  expect_match(text, "Environment report, version 1.1", fixed = TRUE)
+  expect_match(text, "Environment report, version 1.2", fixed = TRUE)
   for (p in c("readxl (runtime)", "openxlsx (runtime)", "ggplot2 (runtime)",
               "htmltools (runtime)", "base64enc (runtime)", "withr (runtime)",
               "writexl (development)", "testthat (development)", "lintr (development)")) {
@@ -413,8 +413,13 @@ test_that("the running R version is compared with the version in renv.lock", {
   fake <- make_fake()
   writeLines(sub('"4.5.2"', '"3.6.3"', lock_text, fixed = TRUE),
              file.path(fake$project, "renv.lock"))
-  expect_match(report_text(fake),
-               "R version check: +MISMATCH \\(running [0-9.]+, expected 3.6 from renv.lock\\)")
+  expect_match(report_text(fake), paste0("R version check: +newer, accepted \\(running [0-9.]+, ",
+                                         "expected 3.6 or newer from renv.lock\\)"))
+
+  writeLines(sub('"4.5.2"', '"99.1.0"', lock_text, fixed = TRUE),
+             file.path(fake$project, "renv.lock"))
+  expect_match(report_text(fake), paste0("R version check: +MISMATCH \\(running [0-9.]+, ",
+                                         "expected 99.1 or newer from renv.lock\\)"))
 
   writeLines(sub('"4.5.2"', sprintf('"%s.9"', running_mm()), lock_text, fixed = TRUE),
              file.path(fake$project, "renv.lock"))
@@ -426,7 +431,7 @@ test_that("the running R version is compared with the version in renv.lock", {
 test_that("an unconfirmed project is checked against the built-in R version", {
   fake <- make_fake(marker = "wrong")
   text <- paste(run_r(fake, fake$script), collapse = "\n")
-  expect_match(text, "expected 4.5 from built-in default", fixed = TRUE)
+  expect_match(text, "expected 4.5( or newer)? from built-in default")
   expect_line(text, "Project library", "not checked (project folder not confirmed)")
   expect_line(text, "renv.lock packages", "not checked (project folder not confirmed)")
 })

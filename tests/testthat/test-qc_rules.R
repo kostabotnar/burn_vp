@@ -146,6 +146,13 @@ test_that("category rules flag values outside the allowed values", {
   expect_identical(check("CAT_004", data.frame(comorbidities_list = comorb)), pass_fail_na)
 })
 
+test_that("other vasopressor cells are split on the list separator", {
+  vp <- c("Ephedrine", "Epinephrine, Vasopressin", "Vasopressin, Noradrenalin", NA)
+  expect_identical(check("CAT_133", data.frame(other_vp_24h = vp)), c(FALSE, FALSE, TRUE, NA))
+  expect_identical(check("CAT_134", data.frame(other_vp_24_48h = vp)), c(FALSE, FALSE, TRUE, NA))
+  expect_match(rules[["CAT_133"]]$description, "after splitting the list", fixed = TRUE)
+})
+
 test_that("range rules use qc_ranges.csv", {
   expect_identical(check("RNG_002", data.frame(age_years = c(40, 150, NA))), pass_fail_na)
   expect_identical(check("RNG_026", data.frame(tbsa_burned_pct = c(100, 100.5, NA))),
@@ -179,7 +186,7 @@ test_that("derived rules recompute BMI, predicted fluid, Baux and comorbidity ag
                      inhalation_injury = c("No", "No", "Yes", "Yes"),
                      baux_admission = c(70.5, 87, 87, 70))
   expect_identical(check("DER_003", baux), c(FALSE, TRUE, FALSE, NA))
-  expect_identical(check("DER_004", baux), c(FALSE, FALSE, TRUE, NA))
+  expect_null(rules[["DER_004"]])
   flags <- as.data.frame(lapply(qc_comorbidity_flags, function(x) rep("No", 3)))
   flags$hypertension <- c("Yes", "No", "Yes")
   flags$diabetes <- c("No", "No", NA)
@@ -188,6 +195,12 @@ test_that("derived rules recompute BMI, predicted fluid, Baux and comorbidity ag
   expect_identical(check("DER_005", flags), c(FALSE, TRUE, FALSE))
   flags[3, "hypertension"] <- NA
   expect_identical(check("DER_005", flags)[3], NA)
+  others <- flags[1, ]
+  others$comorbidities_list <- "Hypertension, Others"
+  expect_identical(check("DER_005", others), FALSE)
+  others$comorbidities_list <- "Others"
+  others$hypertension <- "No"
+  expect_identical(check("DER_005", others), FALSE)
   ckd <- data.frame(dialysis_dependent_ckd = c("Yes", "Yes", "Yes"),
                     chronic_kidney_disease = c("Yes", "No", NA))
   expect_identical(check("DER_006", ckd), pass_fail_na)
@@ -258,6 +271,69 @@ test_that("vasopressor rules check NE flags, doses, delay and other vasopressors
   other <- data.frame(other_vp_24h = c("Vasopressin", "Vasopressin", NA),
                       peak_other_vp_24h_ug_kg_min = c(0.03, NA, NA))
   expect_identical(check("VAS_009", other), c(FALSE, TRUE, FALSE))
+  drugs <- c("Ephedrine", "Ephedrine, Ephedrine", "Ephedrine, Vasopressin", "Vasopressin",
+             "Ephedrine", NA)
+  eph <- data.frame(other_vp_24h = drugs,
+                    peak_other_vp_24h_ug_kg_min = c(NA, NA, NA, NA, 0.05, 0.05))
+  expect_identical(check("VAS_009", eph), c(FALSE, FALSE, TRUE, TRUE, FALSE, TRUE))
+  eph48 <- data.frame(other_vp_24_48h = c("Ephedrine", "Ephedrine, Vasopressin"),
+                      peak_other_vp_24_48h_ug_kg_min = NA_real_)
+  expect_identical(check("VAS_010", eph48), c(FALSE, TRUE))
+  expect_match(rules[["VAS_009"]]$description, "Ephedrine", fixed = TRUE)
+  # "No" is recoded to NA by standardise_values(), so a "No" row with a blank dose is a pass.
+  no_drug <- data.frame(other_vp_24h = c(NA, "Ephedrine"),
+                        peak_other_vp_24h_ug_kg_min = c(NA, 0.05))
+  expect_identical(check("VAS_009", no_drug), c(FALSE, FALSE))
+})
+
+test_that("late first transfusions with 0 units in 48 h are consistent", {
+  for (p in list(c("rbc", "GAT_008"), c("ffp", "GAT_011"))) {
+    d <- data.frame(units = c(0, 0, 0, 0, 2, NA), delay = c(47.9, 48, 346, NA, 10, 10))
+    names(d) <- paste0(p[1], c("_48h_units", "_delay_h"))
+    expect_identical(check(p[2], d), c(TRUE, FALSE, FALSE, FALSE, FALSE, NA))
+    expect_match(rules[[p[2]]]$description, "below 48 h", fixed = TRUE)
+  }
+})
+
+test_that("albumin No with a delay of 48 h or more is consistent", {
+  d <- data.frame(albumin_48h = c("No", "No", "No", "No", "Yes", "Yes", NA),
+                  albumin_delay_h = c(47.9, 48, 200, NA, 10, NA, 10))
+  expect_identical(check("GAT_004", d), c(TRUE, FALSE, FALSE, FALSE, FALSE, FALSE, NA))
+  expect_identical(check("GAT_005", d), c(FALSE, FALSE, FALSE, FALSE, FALSE, TRUE, NA))
+  # The helper is shared: the other flag dependents still flag any recorded value.
+  flag <- names(qc_flag_dependents)[1]
+  dep <- qc_flag_dependents[[flag]][1]
+  other <- rules[[sprintf("GAT_%03d", 18)]]
+  expect_identical(other$columns[1], flag)
+  d2 <- stats::setNames(data.frame("No", as.Date("2020-01-01")), c(flag, dep))
+  expect_identical(other$check(d2), TRUE)
+})
+
+test_that("delay ranges allow late first doses up to 720 h, NE delay stays at 48 h", {
+  for (id in c("rbc_delay_h", "ffp_delay_h", "albumin_delay_h")) {
+    expect_equal(c(rng$min[rng$name == id], rng$max[rng$name == id]), c(0, 720))
+    range_rules <- rules[grepl("^RNG_", names(rules))]
+    r <- range_rules[[which(vapply(range_rules, function(x) identical(x$columns, id), TRUE))]]
+    expect_identical(r$check(stats::setNames(data.frame(c(346, 720, 721, NA)), id)),
+                     c(FALSE, FALSE, TRUE, NA))
+  }
+  expect_equal(rng$max[rng$name == "ne_delay_h"], 48)
+})
+
+test_that("structural missingness of delays follows the 48 h units and No flags", {
+  d <- with_site(data.frame(
+    patient_id = paste0("P", 1:4),
+    albumin_48h = c("No", "No", "Yes", "No"), albumin_delay_h = c(NA, 100, NA, 10),
+    rbc_48h_units = c(0, 0, 2, 0), rbc_delay_h = c(NA, 346, NA, NA),
+    ffp_48h_units = c(0, 0, 2, 0), ffp_delay_h = c(NA, 78, NA, NA),
+    stringsAsFactors = FALSE
+  ))
+  m <- run_qc(d, cb, rng, rules)$missingness
+  expected <- list(albumin_delay_h = c(1, 1), rbc_delay_h = c(2, 1), ffp_delay_h = c(2, 1))
+  for (v in names(expected)) {
+    row <- m[m$variable == v, ]
+    expect_equal(c(row$structural_missing, row$unexpected_missing), expected[[v]], info = v)
+  }
 })
 
 test_that("gating rules check flags against volumes, dates and counts", {

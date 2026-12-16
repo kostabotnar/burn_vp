@@ -121,10 +121,34 @@ test_that("the R version error names the version needed and the version running"
   fakes <- make_fakes(status = "fail")
   expect_error(
     do.call(start_burn_vp, c(list(script_dir = root, is_interactive = TRUE, is_windows = TRUE,
-                                  r_version = numeric_version("4.6.1")),
+                                  r_version = numeric_version("4.4.3")),
                              fakes$args)),
-    "needs R 4\\.5, but this R is version 4\\.6\\.1\\. Close R and open R 4\\.5 from the Start menu"
+    paste0("needs R 4\\.5 or newer, but this R is version 4\\.4\\.3\\. ",
+           "Close R and open R 4\\.5 or newer from the Start menu")
   )
+})
+
+test_that("with the real version check, a newer R reaches the window and prints a note", {
+  root <- make_start_project()
+  for (newer in c("4.6.1", "4.10.0", "5.0.0")) {
+    fakes <- make_fakes(needed = FALSE)
+    said <- character()
+    fakes$args$say <- function(...) said <<- c(said, paste0(...))
+    fakes$args$check_r_version <- function(locked) {
+      setup_check_r_version(locked, newer)
+    }
+    expect_equal(run_start(root, fakes), "window")
+    expect_equal(fakes$calls$log, "window")
+    expect_true(any(grepl(paste0("you have R ", newer, ".*newer versions are accepted"), said)))
+  }
+})
+
+test_that("with the real version check, an older R stops before anything else", {
+  root <- make_start_project()
+  fakes <- make_fakes(needed = FALSE)
+  fakes$args$check_r_version <- function(locked) setup_check_r_version(locked, "4.4.3")
+  expect_error(run_start(root, fakes), "needs R 4\\.5 or newer")
+  expect_length(fakes$calls$log, 0)
 })
 
 test_that("start_burn_vp runs setup in the dialog and opens the window when asked", {

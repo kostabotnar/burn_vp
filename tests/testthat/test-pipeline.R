@@ -60,7 +60,12 @@ test_that("a corrupted file is caught after the xlsx round trip", {
   qc <- run_qc(std, cb, rng)
   # No injection puts text into a numeric column, so none becomes a parse problem here.
   expect_equal(nrow(qc$parse_problems), 0)
+  # Standardisation converts a hematocrit fraction to percent before QC, so that injection is
+  # caught in the recode log instead of by UNI_001.
+  log <- attr(std, "recode_log")
+  fixed <- log$row[log$rule == "fraction_to_pct"]
   caught <- vapply(seq_len(nrow(injected)), function(i) {
+    if (injected$error_type[i] == "hematocrit_fraction") return(injected$row[i] %in% fixed)
     any(qc$findings$rule_id == injected$expected_rule_id[i] &
           qc$findings$row %in% injected$row[i])
   }, logical(1))
