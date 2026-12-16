@@ -76,8 +76,10 @@ setup_lock_r_version <- function(root) {
 # Each check returns list(status, message). status is "ok", "warning", "fail" or "note".
 setup_result <- function(status, ...) list(status = status, message = paste0(...))
 
-# Same major.minor is fine, a different patch is a warning, anything else fails. Windows binary
-# packages are built per major.minor, so every patch release of that R shares them.
+# The major.minor in renv.lock is the minimum. Same major.minor is fine (a different patch is a
+# warning), a higher one is accepted with a note, a lower one fails. Versions are compared as
+# numbers, so 4.10 is higher than 4.5. Windows binary packages are built per major.minor, so every
+# patch release of that R shares them.
 setup_check_r_version <- function(locked, running = getRversion()) {
   running <- as.character(running)
   if (is.na(locked)) {
@@ -85,10 +87,18 @@ setup_check_r_version <- function(locked, running = getRversion()) {
                         "You have R ", running, "."))
   }
   major_minor <- function(v) sub("^([0-9]+\\.[0-9]+).*$", "\\1", v)
-  if (major_minor(locked) != major_minor(running)) {
+  locked_mm <- numeric_version(major_minor(locked))
+  running_mm <- numeric_version(major_minor(running))
+  if (running_mm < locked_mm) {
     return(setup_result(
-      "fail", "R version: this tool needs R ", major_minor(locked), ". This computer has R ",
-      running, ". Setup cannot continue. Please contact the project team."
+      "fail", "R version: this tool needs R ", major_minor(locked), " or newer. ",
+      "This computer has R ", running, ". Setup cannot continue. Please contact the project team."
+    ))
+  }
+  if (running_mm > locked_mm) {
+    return(setup_result(
+      "note", "R version: you have R ", running, ". The project was built with R ", locked,
+      ", and newer versions are accepted."
     ))
   }
   if (locked != running) {

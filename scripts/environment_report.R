@@ -15,7 +15,7 @@
 #     writexl, testthat, lintr, renv) are installed and load.
 #   - Whether the project's own package library (renv/library in the project
 #     folder) exists, and how many packages in the file "renv.lock" it holds.
-#   - Whether the running R version matches the R version in "renv.lock".
+#   - Whether the running R version is the R version in "renv.lock" or newer.
 #   - Whether renv is installed and, on Windows, whether Rtools (needed to
 #     build packages from source) is found.
 #   - Whether graphics and dialog support (Tcl/Tk, XQuartz, display) is present.
@@ -122,7 +122,7 @@
 # The whole script runs inside local() so that no helper objects are left in
 # the R workspace.
 local({
-  report_version <- "1.1"
+  report_version <- "1.2"
 
   # The project name that the "Project" field of the PROJECT_VERSION file must
   # match exactly for the project folder to be confirmed.
@@ -445,8 +445,11 @@ local({
   kv("R version check", if (identical(expected_mm, r_major_minor)) {
     sprintf("match (running %s, expected %s from %s)", r_major_minor, expected_mm,
             expected_r_source)
+  } else if (numeric_version(r_major_minor) > numeric_version(expected_mm)) {
+    sprintf("newer, accepted (running %s, expected %s or newer from %s)", r_major_minor,
+            expected_mm, expected_r_source)
   } else {
-    sprintf("MISMATCH (running %s, expected %s from %s)", r_major_minor, expected_mm,
+    sprintf("MISMATCH (running %s, expected %s or newer from %s)", r_major_minor, expected_mm,
             expected_r_source)
   })
   kv("Running in RStudio", nzchar(Sys.getenv("RSTUDIO")))

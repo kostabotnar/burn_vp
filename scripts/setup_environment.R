@@ -68,7 +68,7 @@
 #     contains the file "PROJECT_VERSION".
 #
 # REQUIREMENTS
-#   R 4.5 for Windows. Base R only is needed to start; the script installs the
+#   R 4.5 or newer for Windows. Base R only is needed to start; the script installs the
 #   rest.
 # =============================================================================
 
