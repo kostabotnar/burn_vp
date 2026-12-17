@@ -223,18 +223,16 @@ test_that("the real codebook headers load a made-up row", {
   made_up[cb$name == "hypertension"] <- "No"
   made_up[cb$name == "burn_date"] <- "44100"
   made_up[cb$name == "burn_time"] <- "0.25"
-  made_up[cb$name == "outcome_icu_admission_date"] <- "2020-10-01"
-  made_up[cb$name == "ne_24h"] <- "Yes"
-  made_up[cb$name == "rbc_48h_units"] <- "2"
+  made_up[cb$name == "vasopressor_24h"] <- "Yes"
+  made_up[cb$name == "graft_surgeries_total_n"] <- "2"
   path <- write_site_xlsx(dir, cb$source_name, list(made_up))
   res <- read_site_data(path, cb, "NBC")
-  expect_equal(ncol(res), 197)
+  expect_equal(ncol(res), 68)
   expect_equal(nrow(res), 1)
   expect_equal(res$age_years, 41.5)
   expect_equal(res$burn_date, as.Date("2020-09-26"))
   expect_equal(res$burn_time, "06:00")
-  expect_equal(res$outcome_icu_admission_date, as.Date("2020-10-01"))
-  expect_true(is.na(res$icu_admission_date))
-  expect_equal(res$rbc_48h_units, 2L)
+  expect_true(is.na(res$crystalloids_24h_ml))
+  expect_equal(res$graft_surgeries_total_n, 2L)
   expect_equal(nrow(attr(res, "parse_problems")), 0)
 })

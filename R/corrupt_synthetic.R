@@ -1,7 +1,7 @@
 corrupt_error_types <- c(
-  "range", "hematocrit_fraction", "fluid_total", "fluid_not_monotonic", "sap_below_dap",
-  "ne_gating", "burn_after_icu", "burn_outside_period", "death_alive", "duplicate_id",
-  "invalid_binary", "identifier"
+  "range", "fluid_not_monotonic", "map_not_monotonic", "ne_gating", "vasopressor_window",
+  "aki_window", "graft_gating", "burn_outside_period", "duplicate_id", "invalid_binary",
+  "identifier"
 )
 
 corrupt_text <- function(x) {
@@ -25,55 +25,64 @@ corrupt_specs <- function(data, codebook) {
   change <- function(col, value, rule) list(col = col, value = value, rule = rule)
   list(
     range = list(eligible = all_rows, make = function(row, k, picks) {
-      choice <- corrupt_cycle(list(list("age_years", 150), list("map_24h_mmhg", 400),
+      choice <- corrupt_cycle(list(list("age_years", 150), list("lowest_map_24h_mmhg", 400),
                                    list("peak_lactate_0_24h_mmol_l", 45)), k)
       change(choice[[1]], choice[[2]], corrupt_rule_id("RNG", codebook, choice[[1]]))
     }),
-    hematocrit_fraction = list(
-      eligible = present("hematocrit_0_24h_pct"),
-      make = function(row, k, picks) {
-        change("hematocrit_0_24h_pct", data$hematocrit_0_24h_pct[row] / 100, "UNI_001")
-      }
-    ),
-    fluid_total = list(eligible = present("total_fluids_24h_ml"), make = function(row, k, picks) {
-      change("total_fluids_24h_ml", data$total_fluids_24h_ml[row] + 500, "FLU_006")
-    }),
     fluid_not_monotonic = list(
-      eligible = (data$ra_24h_ml > 10) %in% TRUE,
+      eligible = (data$crystalloids_24h_ml > 10) %in% TRUE,
       make = function(row, k, picks) {
-        change("ra_48h_ml", round(data$ra_24h_ml[row] / 2), "FLU_010")
+        change("crystalloids_48h_ml", round(data$crystalloids_24h_ml[row] / 2), "FLU_001")
       }
     ),
-    sap_below_dap = list(eligible = present("dap_24h_mmhg"), make = function(row, k, picks) {
-      change("sap_24h_mmhg", data$dap_24h_mmhg[row] - 10, "HEM_003")
-    }),
-    ne_gating = list(eligible = data$ne_24h %in% "No", make = function(row, k, picks) {
-      change("peak_ne_24h_ug_kg_min", 0.15, "VAS_004")
-    }),
-    burn_after_icu = list(eligible = present("icu_admission_date"), make = function(row, k, picks) {
-      change("burn_date", data$icu_admission_date[row] + 2, "DAT_002")
-    }),
+    map_not_monotonic = list(
+      eligible = present("lowest_map_24h_mmhg"),
+      make = function(row, k, picks) {
+        change("lowest_map_48h_mmhg", data$lowest_map_24h_mmhg[row] + 10, "HEM_001")
+      }
+    ),
+    # Peak NE is blank for these patients, so any value is a dose without norepinephrine.
+    ne_gating = list(
+      eligible = !grepl("Norepinephrine", data$vasopressor_types_24h, fixed = TRUE),
+      make = function(row, k, picks) change("peak_ne_24h_ug_kg_min", 0.15, "VAS_007")
+    ),
+    vasopressor_window = list(
+      eligible = data$vasopressor_24h %in% "Yes",
+      make = function(row, k, picks) change("vasopressor_48h", "No", "VAS_001")
+    ),
+    aki_window = list(
+      eligible = data$aki_kdigo_1plus_3d %in% "Yes",
+      make = function(row, k, picks) change("aki_kdigo_1plus_30d", "No", "OUT_001")
+    ),
+    # A time without surgeries: either add a time to a patient with 0 surgeries or set the total
+    # of a patient with a recorded time to 0.
+    graft_gating = list(
+      eligible = present("graft_surgeries_total_n"),
+      make = function(row, k, picks) {
+        if (data$graft_surgeries_total_n[row] == 0) {
+          change("first_graft_surgery_time", 5, "GAT_002")
+        } else {
+          change("graft_surgeries_total_n", 0L, "GAT_002")
+        }
+      }
+    ),
     burn_outside_period = list(eligible = all_rows, make = function(row, k, picks) {
       change("burn_date", as.Date("2014-12-31") - 30 * (k - 1), "DAT_001")
     }),
-    death_alive = list(
-      eligible = data$hospital_mortality %in% "Yes",
-      make = function(row, k, picks) change("vital_status_follow_up", "Alive", "OUT_002")
-    ),
     # The copied ID comes from a row that keeps its own ID, so the duplicate survives.
     duplicate_id = list(eligible = all_rows, make = function(row, k, picks) {
       source_row <- setdiff(seq_len(n), picks)[k]
       change("patient_id", data$patient_id[source_row], "DUP_001")
     }),
     invalid_binary = list(eligible = all_rows, make = function(row, k, picks) {
-      col <- corrupt_cycle(c("diabetes", "inhalation_injury", "sepsis"), k)
+      col <- corrupt_cycle(c("diabetes", "inhalation_injury", "sepsis_icu"), k)
       change(col, "Maybe", corrupt_rule_id("CAT", codebook, col))
     }),
     identifier = list(eligible = all_rows, make = function(row, k, picks) {
       choice <- corrupt_cycle(list(c("01019012345", "IDN_001"), c("123-45-6789", "IDN_002"),
                                    c("jane.doe@example.com", "IDN_003"),
                                    c("+47 912 34 567", "IDN_004")), k)
-      change(corrupt_cycle(c("covid19_status", "burn_mechanism"), k), choice[1], choice[2])
+      change(corrupt_cycle(c("gender", "burn_mechanism"), k), choice[1], choice[2])
     })
   )
 }

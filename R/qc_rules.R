@@ -1,15 +1,8 @@
 qc_categories <- c(
-  "structure", "type", "category", "range", "unit", "derived", "fluid", "hemodynamics",
-  "vasopressor", "gating", "date", "duration", "outcome", "duplicate", "identifier"
+  "structure", "type", "category", "range", "unit", "derived", "fluid", "hemodynamics", "lab",
+  "vasopressor", "gating", "date", "outcome", "duplicate", "identifier"
 )
 qc_severities <- c("error", "warning", "info")
-
-qc_fluid_windows <- c("pre_icu", "24h", "48h", "72h")
-qc_bp_times <- c("admission", "before_ne", "24h", "48h")
-qc_picco_columns <- c(
-  "ci_admission_l_min_m2", "cvp_admission_mmhg", "ci_before_ne_l_min_m2", "cvp_before_ne_mmhg",
-  "ci_24h_l_min_m2", "cvp_24h_mmhg", "ci_48h_l_min_m2", "cvp_48h_mmhg"
-)
 
 qc_comorbidity_flags <- c(
   hypertension = "Hypertension", diabetes = "Diabetes",
@@ -20,26 +13,7 @@ qc_comorbidity_flags <- c(
   peripheral_vascular_disease = "Peripheral vascular disease", stroke = "Stroke",
   copd = "Chronic obstructive pulmonary disease", cirrhosis = "Cirrhosis", cancer = "Cancer",
   immunosuppression = "Immunosuppression", psychiatry = "Psychiatry",
-  alcohol_opioid_addiction = "Alcohol or opioid addiction"
-)
-
-# Each flag controls the columns that should be filled only when the flag is "Yes".
-qc_flag_dependents <- list(
-  aki_kdigo_1plus = "aki_kdigo_1plus_date", aki_kdigo_3 = "aki_kdigo_3_date",
-  ards = "ards_date", mesenteric_ischemia = "mesenteric_ischemia_date",
-  abdominal_compartment_syndrome = "acs_date",
-  sepsis = c("septic_events_n", "sepsis_dates"), bacteremia = "bacteremia_dates",
-  candidemia = "candidemia_dates",
-  rrt = c("rrt_start_days", "rrt_start_date", "rrt_stop_date"),
-  mech_vent = c("mech_vent_days", "intubation_date", "vent_stop_date"),
-  crrt = "crrt_days", icu_readmission = "icu_readmission_date"
-)
-
-qc_event_dates <- c(
-  "aki_kdigo_1plus_date", "aki_kdigo_3_date", "ards_date", "mesenteric_ischemia_date",
-  "acs_date", "sepsis_dates", "bacteremia_dates", "candidemia_dates", "rrt_start_date",
-  "rrt_stop_date", "intubation_date", "vent_stop_date", "last_graft_surgery_date",
-  "icu_readmission_date"
+  alcohol_opioid_addiction = "Alcohol or opioid addiction", comorbidity_other = "Others"
 )
 
 qc_inclusion_start <- as.Date("2015-01-01")
@@ -92,14 +66,15 @@ qc_minutes <- function(data, col) {
   out
 }
 
-qc_day_diff <- function(later, earlier) as.numeric(later) - as.numeric(earlier)
+# TRUE only for a value above 0; a blank value is not above 0.
+qc_positive <- function(x) !is.na(x) & x > 0
 
-qc_burn_to_icu_hours <- function(data) {
-  days <- qc_day_diff(qc_date(data, "icu_admission_date"), qc_date(data, "burn_date"))
-  days * 24 + (qc_minutes(data, "icu_admission_time") - qc_minutes(data, "burn_time")) / 60
+# Applies `fail` only where `gate` is TRUE; an unknown gate makes the row not evaluable.
+qc_gate <- function(gate, fail) {
+  out <- gate & fail
+  out[is.na(gate)] <- NA
+  out
 }
-
-qc_nonzero <- function(x) !is.na(x) & x != 0
 
 # TRUE when any part failed, NA when no part could be evaluated, FALSE otherwise.
 qc_any_fail <- function(...) {
@@ -111,21 +86,25 @@ qc_any_fail <- function(...) {
   out
 }
 
-# Applies `fail` only where `gate` is TRUE; an unknown gate makes the row not evaluable.
-qc_gate <- function(gate, fail) {
-  out <- gate & fail
-  out[is.na(gate)] <- NA
+# For a drug list column: TRUE when it names norepinephrine, FALSE when it is filled in
+# without it, NA when it is blank.
+qc_ne_listed <- function(d, col) {
+  x <- qc_chr(d, col)
+  out <- rep(NA, length(x))
+  ok <- !is.na(x)
+  out[ok] <- vapply(strsplit(x[ok], ", ", fixed = TRUE),
+                    function(items) "Norepinephrine" %in% items, logical(1))
   out
 }
 
-# Inclusive day counting is unresolved, so both the plain difference and the plain difference
-# plus 1 are accepted, each within 1 day.
-qc_duration_off <- function(observed, plain) observed < plain - 1 | observed > plain + 2
-
-qc_duration_note <- paste(
-  "Accepted when the value is within 1 day of the plain date difference or of the difference",
-  "plus 1, because the dictionary counts days inclusively but the template example does not."
-)
+# Norepinephrine in a window ("24h" or "48h"): FALSE when the vasopressor flag is No or the list
+# is filled in without it, TRUE when it is listed, NA when that is unknown.
+qc_ne_given <- function(d, window) {
+  listed <- qc_ne_listed(d, paste0("vasopressor_types_", window))
+  out <- ifelse(listed %in% TRUE, TRUE, NA)
+  out[qc_flag(d, paste0("vasopressor_", window)) %in% FALSE | listed %in% FALSE] <- FALSE
+  out
+}
 
 qc_rule <- function(id, category, severity, description, columns, check, detail = NULL,
                     level = "row") {
@@ -272,13 +251,10 @@ qc_range_rules <- function(codebook, ranges) {
 qc_unit_rules <- function() {
   list(
     qc_rule("UNI_001", "unit", "warning",
-            "Hematocrit is 1 or lower, so it was probably entered as a fraction, not percent.",
-            "hematocrit_0_24h_pct", function(d) qc_num(d, "hematocrit_0_24h_pct") <= 1),
-    qc_rule("UNI_002", "unit", "warning",
             "Peak creatinine is below 15, so it was probably entered in mg/dL, not umol/L.",
             "peak_creatinine_0_72h_umol_l",
             function(d) qc_num(d, "peak_creatinine_0_72h_umol_l") < 15),
-    qc_rule("UNI_003", "unit", "warning",
+    qc_rule("UNI_002", "unit", "warning",
             paste("Weight or height looks like the wrong unit: height below 3 suggests metres,",
                   "and weight above 150 that gives a BMI of 15 to 40 when read as pounds",
                   "suggests pounds."),
@@ -288,21 +264,14 @@ qc_unit_rules <- function() {
               bmi_lb <- (w * 0.4536) / (h / 100)^2
               h < 3 | (w > 150 & bmi_lb >= 15 & bmi_lb <= 40)
             }),
-    qc_rule("UNI_004", "unit", "warning",
+    qc_rule("UNI_003", "unit", "warning",
             "A peak norepinephrine rate is above 5 ug/kg/min, which suggests a wrong unit.",
-            c("peak_ne_24h_ug_kg_min", "peak_ne_24_48h_ug_kg_min"),
+            c("peak_ne_24h_ug_kg_min", "peak_ne_48h_ug_kg_min"),
             function(d) {
               qc_any_fail(qc_num(d, "peak_ne_24h_ug_kg_min") > 5,
-                          qc_num(d, "peak_ne_24_48h_ug_kg_min") > 5)
+                          qc_num(d, "peak_ne_48h_ug_kg_min") > 5)
             })
   )
-}
-
-qc_baux_parts <- function(d) {
-  plain <- qc_num(d, "age_years") + qc_num(d, "tbsa_burned_pct")
-  baux <- qc_num(d, "baux_admission")
-  list(off_plain = abs(baux - plain) > 1, off_revised = abs(baux - (plain + 17)) > 1,
-       inhalation = qc_flag(d, "inhalation_injury"))
 }
 
 qc_comorbidity_mismatch <- function(d) {
@@ -319,33 +288,9 @@ qc_comorbidity_mismatch <- function(d) {
 qc_derived_rules <- function() {
   list(
     qc_rule("DER_001", "derived", "error",
-            "BMI differs from weight / (height / 100)^2 by more than 0.5.",
-            c("bmi_kg_m2", "admission_weight_kg", "height_cm"), function(d) {
-              expected <- qc_num(d, "admission_weight_kg") / (qc_num(d, "height_cm") / 100)^2
-              abs(qc_num(d, "bmi_kg_m2") - expected) > 0.5
-            }),
-    qc_rule("DER_002", "derived", "error",
-            paste("Predicted prehospital 24h fluid differs from 4 x weight x prehospital TBSA",
-                  "by more than 1 %."),
-            c("predicted_fluid_24h_prehospital_ml", "admission_weight_kg",
-              "tbsa_prehospital_pct"), function(d) {
-              expected <- 4 * qc_num(d, "admission_weight_kg") *
-                qc_num(d, "tbsa_prehospital_pct")
-              abs(qc_num(d, "predicted_fluid_24h_prehospital_ml") - expected) >
-                0.01 * pmax(abs(expected), 1)
-            }),
-    qc_rule("DER_003", "derived", "error",
-            paste("Baux differs from age + TBSA by more than 1, and is not the revised Baux",
-                  "(+17 with inhalation injury) either."),
-            c("baux_admission", "age_years", "tbsa_burned_pct", "inhalation_injury"),
-            function(d) {
-              p <- qc_baux_parts(d)
-              p$off_plain & !(p$inhalation & !p$off_revised)
-            }),
-    qc_rule("DER_005", "derived", "error",
             "The comorbidity list does not agree with the comorbidity Yes/No columns.",
             c("comorbidities_list", names(qc_comorbidity_flags)), qc_comorbidity_mismatch),
-    qc_rule("DER_006", "derived", "error",
+    qc_rule("DER_002", "derived", "error",
             "Dialysis dependent CKD is Yes but chronic kidney disease is not Yes.",
             c("dialysis_dependent_ckd", "chronic_kidney_disease"),
             function(d) {
@@ -355,449 +300,217 @@ qc_derived_rules <- function() {
 }
 
 qc_fluid_rules <- function() {
-  ml <- function(f, w) paste0(f, "_", w, "_ml")
-  rules <- list()
-  for (k in seq_along(qc_fluid_windows)) {
-    w <- qc_fluid_windows[k]
-    parts <- ml(c("ra", "nacl", "plasmalyte"), w)
-    rules[[length(rules) + 1]] <- local({
-      parts <- parts
-      total <- ml("crystalloids", w)
-      qc_rule(sprintf("FLU_%03d", k), "fluid", "error",
-              sprintf("Crystalloids %s differ from RA + NaCl + Plasmalyte by more than 1 mL.", w),
-              c(total, parts), function(d) {
-                abs(qc_num(d, total) - Reduce(`+`, lapply(parts, qc_num, data = d))) > 1
-              })
-    })
+  # The volumes are cumulative from the burn, so the 48h value cannot be below the 24h value.
+  cumulative <- function(id, fluid, label) {
+    c24 <- paste0(fluid, "_24h_ml")
+    c48 <- paste0(fluid, "_48h_ml")
+    qc_rule(id, "fluid", "error",
+            sprintf("%s 48h is below %s 24h by more than 1 mL, but the volumes are cumulative.",
+                    label, label),
+            c(c24, c48), function(d) qc_num(d, c48) < qc_num(d, c24) - 1)
   }
-  for (k in seq_along(qc_fluid_windows)) {
-    w <- qc_fluid_windows[k]
-    parts <- ml(c("crystalloids", "glucose5", "glucose10", "glucose20"), w)
-    if (w == "pre_icu") parts <- c(parts, "glucose_unknown_pre_icu_ml")
-    rules[[length(rules) + 1]] <- local({
-      parts <- parts
-      total <- ml("total_fluids", w)
-      qc_rule(sprintf("FLU_%03d", 4 + k), "fluid", "error",
-              sprintf("Total fluids %s differ from crystalloids + glucose by more than 1 mL.", w),
-              c(total, parts), function(d) {
-                abs(qc_num(d, total) - Reduce(`+`, lapply(parts, qc_num, data = d))) > 1
-              })
-    })
-  }
-  rules[[length(rules) + 1]] <- qc_rule(
-    "FLU_009", "fluid", "error",
-    "Albumin (any) 24h differs from albumin 20% + albumin 5% 24h by more than 1 mL.",
-    c("albumin_any_24h_ml", "albumin20_24h_ml", "albumin5_24h_ml"), function(d) {
-      abs(qc_num(d, "albumin_any_24h_ml") -
-            (qc_num(d, "albumin20_24h_ml") + qc_num(d, "albumin5_24h_ml"))) > 1
-    }
-  )
-  series <- list(
-    ra = qc_fluid_windows, nacl = qc_fluid_windows, plasmalyte = qc_fluid_windows,
-    glucose5 = qc_fluid_windows, glucose10 = qc_fluid_windows, glucose20 = qc_fluid_windows,
-    crystalloids = qc_fluid_windows, total_fluids = qc_fluid_windows,
-    albumin20 = c("24h", "48h"), albumin5 = c("24h", "48h")
-  )
-  for (k in seq_along(series)) {
-    rules[[length(rules) + 1]] <- local({
-      cols <- ml(names(series)[k], series[[k]])
-      qc_rule(sprintf("FLU_%03d", 9 + k), "fluid", "error",
-              sprintf("Cumulative %s volumes decrease over time (%s), by more than 1 mL.",
-                      names(series)[k], paste(series[[k]], collapse = " <= ")),
-              cols, function(d) {
-                v <- lapply(cols, qc_num, data = d)
-                pairs <- utils::combn(length(v), 2, simplify = FALSE)
-                do.call(qc_any_fail, lapply(pairs, function(p) v[[p[2]]] < v[[p[1]]] - 1))
-              })
-    })
-  }
-  rules[[length(rules) + 1]] <- qc_rule(
-    "FLU_020", "fluid", "warning",
-    "Crystalloids 24h per kg per % TBSA is outside 1 to 10 mL.",
-    c("crystalloids_24h_ml", "admission_weight_kg", "tbsa_burned_pct"), function(d) {
-      ratio <- qc_num(d, "crystalloids_24h_ml") / qc_num(d, "admission_weight_kg") /
-        qc_num(d, "tbsa_burned_pct")
-      ratio < 1 | ratio > 10
-    }
-  )
-  rules
-}
-
-# Values recorded at admission or before NE count for the 0-24h window only when they were
-# taken within 24 h of the burn; when the timing is unknown they are kept.
-qc_window_24h_parts <- function(d, extreme, prefix, suffix, cmp) {
-  icu_in_24h <- !((qc_burn_to_icu_hours(d) > 24) %in% TRUE)
-  ne_in_24h <- !((qc_num(d, "ne_delay_h") >= 24) %in% TRUE)
-  keep <- list(icu_in_24h, ne_in_24h, rep(TRUE, nrow(d)))
-  times <- c("admission", "before_ne", "24h")
-  parts <- lapply(seq_along(times), function(i) {
-    out <- cmp(extreme, qc_num(d, paste0(prefix, times[i], suffix)))
-    out[!keep[[i]]] <- NA
-    out
-  })
-  do.call(qc_any_fail, parts)
-}
-
-qc_hemodynamic_rules <- function() {
-  rules <- list()
-  for (k in seq_along(qc_bp_times)) {
-    rules[[length(rules) + 1]] <- local({
-      t <- qc_bp_times[k]
-      cols <- paste0(c("sap_", "map_", "dap_"), t, "_mmhg")
-      qc_rule(sprintf("HEM_%03d", k), "hemodynamics", "error",
-              sprintf("Blood pressure %s is not ordered SAP > MAP > DAP.", t), cols,
-              function(d) {
-                sap <- qc_num(d, cols[1])
-                map <- qc_num(d, cols[2])
-                dap <- qc_num(d, cols[3])
-                !(sap > map & map > dap)
-              })
-    })
-  }
-  for (k in seq_along(qc_bp_times)) {
-    rules[[length(rules) + 1]] <- local({
-      t <- qc_bp_times[k]
-      cols <- paste0(c("sap_", "map_", "dap_"), t, "_mmhg")
-      qc_rule(sprintf("HEM_%03d", 4 + k), "hemodynamics", "warning",
-              sprintf("MAP %s differs from (SAP + 2 x DAP) / 3 by more than 10 mmHg.", t), cols,
-              function(d) {
-                expected <- (qc_num(d, cols[1]) + 2 * qc_num(d, cols[3])) / 3
-                abs(qc_num(d, cols[2]) - expected) > 10
-              })
-    })
-  }
-  above <- function(a, b) a > b
-  below <- function(a, b) a < b
-  c(rules, list(
-    qc_rule("HEM_009", "hemodynamics", "error",
-            paste("Lowest MAP 0-24h is above a MAP recorded in that window (admission and",
-                  "before NE when within 24 h of the burn, and MAP 24h)."),
-            c("lowest_map_24h_mmhg", "map_admission_mmhg", "map_before_ne_mmhg",
-              "map_24h_mmhg"),
-            function(d) {
-              qc_window_24h_parts(d, qc_num(d, "lowest_map_24h_mmhg"), "map_", "_mmhg", above)
-            }),
-    qc_rule("HEM_010", "hemodynamics", "error",
-            "Lowest MAP 24-48h is above MAP 48h.",
-            c("lowest_map_24_48h_mmhg", "map_48h_mmhg"),
-            function(d) qc_num(d, "lowest_map_24_48h_mmhg") > qc_num(d, "map_48h_mmhg")),
-    qc_rule("HEM_011", "hemodynamics", "error",
-            paste("Highest pulse 0-24h is below a heart rate recorded in that window (admission",
-                  "and before NE when within 24 h of the burn, and HR 24h)."),
-            c("highest_pulse_24h_bpm", "hr_admission_bpm", "hr_before_ne_bpm", "hr_24h_bpm"),
-            function(d) {
-              qc_window_24h_parts(d, qc_num(d, "highest_pulse_24h_bpm"), "hr_", "_bpm", below)
-            }),
-    qc_rule("HEM_012", "hemodynamics", "error",
-            "Highest pulse 24-48h is below HR 48h.",
-            c("highest_pulse_24_48h_bpm", "hr_48h_bpm"),
-            function(d) qc_num(d, "highest_pulse_24_48h_bpm") < qc_num(d, "hr_48h_bpm")),
-    qc_rule("HEM_013", "hemodynamics", "warning",
-            "CI or CVP is recorded although PiCCO use 0-48h is No.",
-            c("picco_use_0_48h", qc_picco_columns), function(d) {
-              recorded <- Reduce(`|`, lapply(qc_picco_columns, function(col) {
-                !is.na(qc_num(d, col))
-              }))
-              qc_gate(!qc_flag(d, "picco_use_0_48h"), recorded)
+  list(
+    cumulative("FLU_001", "crystalloids", "Crystalloids"),
+    cumulative("FLU_002", "albumin5", "Albumin 5%"),
+    cumulative("FLU_003", "albumin20", "Albumin 20%"),
+    qc_rule("FLU_004", "fluid", "warning",
+            "Crystalloids 24h per kg per % TBSA is outside 1 to 10 mL.",
+            c("crystalloids_24h_ml", "admission_weight_kg", "tbsa_burned_pct"), function(d) {
+              ratio <- qc_num(d, "crystalloids_24h_ml") / qc_num(d, "admission_weight_kg") /
+                qc_num(d, "tbsa_burned_pct")
+              ratio < 1 | ratio > 10
             })
-  ))
+  )
 }
 
-qc_no_ne <- function(d) {
-  ne48 <- qc_flag(d, "ne_48h")
-  ifelse(is.na(ne48), !qc_flag(d, "ne_24h") & !qc_flag(d, "ne_24_48h"), !ne48)
+# The lowest value and the highest pulse are taken over the first 48 h, which contains the first
+# 24 h, so they can only move in one direction between the two columns.
+qc_hemodynamic_rules <- function() {
+  list(
+    qc_rule("HEM_001", "hemodynamics", "error",
+            "Lowest MAP 0-48h is above lowest MAP 0-24h.",
+            c("lowest_map_24h_mmhg", "lowest_map_48h_mmhg"),
+            function(d) qc_num(d, "lowest_map_48h_mmhg") > qc_num(d, "lowest_map_24h_mmhg")),
+    qc_rule("HEM_002", "hemodynamics", "error",
+            "Highest pulse 0-48h is below highest pulse 0-24h.",
+            c("highest_pulse_24h_bpm", "highest_pulse_48h_bpm"),
+            function(d) {
+              qc_num(d, "highest_pulse_48h_bpm") < qc_num(d, "highest_pulse_24h_bpm")
+            })
+  )
+}
+
+qc_lab_rules <- function() {
+  list(
+    qc_rule("LAB_001", "lab", "error",
+            "Highest lactate 0-48h is below highest lactate 0-24h.",
+            c("peak_lactate_0_24h_mmol_l", "peak_lactate_0_48h_mmol_l"),
+            function(d) {
+              qc_num(d, "peak_lactate_0_48h_mmol_l") < qc_num(d, "peak_lactate_0_24h_mmol_l")
+            })
+  )
+}
+
+# Names of the drugs in the first list that the second list does not repeat. The 48h list is
+# cumulative, so it holds every drug of the 24h list.
+qc_dropped_drug <- function(first, second) {
+  out <- rep(NA, length(first))
+  ok <- !is.na(first) & !is.na(second)
+  out[ok] <- vapply(which(ok), function(i) {
+    !all(strsplit(first[i], ", ", fixed = TRUE)[[1]] %in%
+           strsplit(second[i], ", ", fixed = TRUE)[[1]])
+  }, logical(1))
+  out
 }
 
 qc_vasopressor_rules <- function() {
-  peak_rules <- function(id_missing, id_extra, window) {
-    flag <- paste0("ne_", window)
-    peak <- paste0("peak_ne_", window, "_ug_kg_min")
-    list(
-      qc_rule(id_missing, "vasopressor", "warning",
-              sprintf("NE %s is Yes but peak NE %s is missing.", window, window), c(flag, peak),
-              function(d) qc_gate(qc_flag(d, flag), is.na(qc_num(d, peak)))),
-      qc_rule(id_extra, "vasopressor", "error",
-              sprintf("NE %s is No but a peak NE %s dose above 0 is recorded.", window, window),
-              c(flag, peak),
-              function(d) qc_gate(!qc_flag(d, flag), qc_nonzero(qc_num(d, peak))))
-    )
-  }
-  other_rule <- function(id, window) {
-    drug <- paste0("other_vp_", window)
-    dose <- paste0("peak_other_vp_", window, "_ug_kg_min")
+  flag <- function(w) paste0("vasopressor_", w)
+  types <- function(w) paste0("vasopressor_types_", w)
+  peak <- function(w) paste0("peak_ne_", w, "_ug_kg_min")
+  total <- function(w) paste0("total_ne_", w, "_ug_kg")
+  # One rule per window, built from `make` so that the two windows stay identical.
+  no_flag_but_types <- function(id, w) {
     qc_rule(id, "vasopressor", "error",
-            sprintf(paste("Other vasopressor %s and its peak dose are not both recorded or both",
-                          "blank. A blank peak dose is accepted when every drug is Ephedrine",
-                          "(given as boluses)."), window),
-            c(drug, dose), function(d) {
-              listed <- qc_chr(d, drug)
-              items <- strsplit(ifelse(is.na(listed), "", listed), ", ", fixed = TRUE)
-              only_ephedrine <- vapply(items, function(i) length(i) > 0 && all(i == "Ephedrine"),
-                                       logical(1))
-              missing_dose <- is.na(qc_num(d, dose))
-              (is.na(listed) != missing_dose) & !(only_ephedrine & missing_dose)
+            sprintf("Vasopressors %s is No but vasopressor types %s are listed.", w, w),
+            c(flag(w), types(w)),
+            function(d) qc_gate(!qc_flag(d, flag(w)), !is.na(qc_chr(d, types(w)))))
+  }
+  flag_but_no_types <- function(id, w) {
+    qc_rule(id, "vasopressor", "warning",
+            sprintf("Vasopressors %s is Yes but no vasopressor types %s are listed.", w, w),
+            c(flag(w), types(w)),
+            function(d) qc_gate(qc_flag(d, flag(w)), is.na(qc_chr(d, types(w)))))
+  }
+  dose_without_ne <- function(id, w) {
+    qc_rule(id, "vasopressor", "error",
+            sprintf(paste("No norepinephrine in %s (flag No, or the types list is filled in",
+                          "without it), but a peak or total NE above 0 is recorded."), w),
+            c(flag(w), types(w), peak(w), total(w)), function(d) {
+              qc_gate(!qc_ne_given(d, w), qc_positive(qc_num(d, peak(w))) |
+                        qc_positive(qc_num(d, total(w))))
             })
   }
-  c(
-    list(
-      qc_rule("VAS_001", "vasopressor", "error",
-              "NE 48h is not Yes exactly when NE 24h or NE 24-48h is Yes.",
-              c("ne_48h", "ne_24h", "ne_24_48h"), function(d) {
-                qc_flag(d, "ne_48h") != (qc_flag(d, "ne_24h") | qc_flag(d, "ne_24_48h"))
-              }),
-      qc_rule("VAS_002", "vasopressor", "error",
-              "No NE was given in 48 h, but an NE delay, peak dose or total dose is recorded.",
-              c("ne_48h", "ne_24h", "ne_24_48h", "ne_delay_h", "peak_ne_24h_ug_kg_min",
-                "peak_ne_24_48h_ug_kg_min", "total_ne_48h_ug_kg"),
-              function(d) {
-                given <- !is.na(qc_num(d, "ne_delay_h")) |
-                  qc_nonzero(qc_num(d, "peak_ne_24h_ug_kg_min")) |
-                  qc_nonzero(qc_num(d, "peak_ne_24_48h_ug_kg_min")) |
-                  qc_nonzero(qc_num(d, "total_ne_48h_ug_kg"))
-                qc_gate(qc_no_ne(d), given)
-              })
-    ),
-    peak_rules("VAS_003", "VAS_004", "24h"),
-    peak_rules("VAS_005", "VAS_006", "24_48h"),
-    list(
-      qc_rule("VAS_007", "vasopressor", "error",
-              "NE delay below 24 h does not match NE 24h = Yes.",
-              c("ne_delay_h", "ne_24h"),
-              function(d) (qc_num(d, "ne_delay_h") < 24) != qc_flag(d, "ne_24h")),
-      qc_rule("VAS_008", "vasopressor", "error",
-              "NE delay is between 24 and 48 h but NE 24-48h is not Yes.",
-              c("ne_delay_h", "ne_24_48h"), function(d) {
-                delay <- qc_num(d, "ne_delay_h")
-                (delay >= 24 & delay < 48) & !qc_flag(d, "ne_24_48h")
-              }),
-      other_rule("VAS_009", "24h"),
-      other_rule("VAS_010", "24_48h")
-    )
-  )
-}
-
-# Two rules per flag: a dependent value recorded with flag No is a contradiction (error), and a
-# dependent value missing with flag Yes is incomplete data (warning).
-qc_dependent_rules <- function(first_number, flag, dependents, recorded, label) {
-  id <- function(k) sprintf("GAT_%03d", first_number + k)
-  list(
-    qc_rule(id(0), "gating", "error",
-            sprintf("%s is No but %s is recorded.", flag, label), c(flag, dependents),
-            function(d) {
-              qc_gate(!qc_flag(d, flag), Reduce(`|`, lapply(dependents, recorded, d = d)))
-            }),
-    qc_rule(id(1), "gating", "warning",
-            sprintf("%s is Yes but %s is missing.", flag, label), c(flag, dependents),
-            function(d) {
-              qc_gate(qc_flag(d, flag),
-                      Reduce(`|`, lapply(dependents, function(col) is.na(qc_col(d, col)))))
+  ne_without_dose <- function(id, w) {
+    qc_rule(id, "vasopressor", "warning",
+            sprintf("Norepinephrine is listed in %s but peak NE or total NE is missing or 0.", w),
+            c(types(w), peak(w), total(w)), function(d) {
+              qc_gate(qc_ne_listed(d, types(w)),
+                      !(qc_positive(qc_num(d, peak(w))) & qc_positive(qc_num(d, total(w)))))
             })
-  )
-}
-
-qc_recorded <- function(col, d) {
-  if (grepl("_dates?$", col)) !is.na(qc_date(d, col)) else qc_nonzero(qc_num(d, col))
-}
-
-# A delay of 48 h or more is consistent with a No flag (the first dose came after the window).
-qc_recorded_before_48h <- function(col, d) {
-  x <- qc_num(d, col)
-  !is.na(x) & x < 48
-}
-
-qc_units_rules <- function(first_number, product) {
-  units <- paste0(product, "_48h_units")
-  pre <- paste0(product, "_pre_icu")
-  delay <- paste0(product, "_delay_h")
-  label <- toupper(product)
-  id <- function(k) sprintf("GAT_%03d", first_number + k)
+  }
   list(
-    qc_rule(id(0), "gating", "error",
-            sprintf("%s before ICU is Yes but %s 48h units are 0.", label, label), c(pre, units),
-            function(d) qc_flag(d, pre) & !(qc_num(d, units) > 0)),
-    qc_rule(id(1), "gating", "error",
-            sprintf(paste("%s 48h units are 0 and the %s delay is below 48 h. A delay of 48 h or",
-                          "more with 0 units is consistent (first transfusion after the window)."),
-                    label, label),
-            c(units, delay),
-            function(d) {
-              hours <- qc_num(d, delay)
-              qc_gate(qc_num(d, units) == 0, !is.na(hours) & hours < 48)
+    qc_rule("VAS_001", "vasopressor", "error",
+            paste("Vasopressors 24h is Yes but vasopressors 48h is No, although the 48h value is",
+                  "cumulative."),
+            c("vasopressor_24h", "vasopressor_48h"),
+            function(d) qc_flag(d, "vasopressor_24h") & !qc_flag(d, "vasopressor_48h")),
+    no_flag_but_types("VAS_002", "24h"),
+    no_flag_but_types("VAS_003", "48h"),
+    flag_but_no_types("VAS_004", "24h"),
+    flag_but_no_types("VAS_005", "48h"),
+    qc_rule("VAS_006", "vasopressor", "error",
+            paste("A drug in the 24h vasopressor types list is missing from the 48h list, although",
+                  "the 48h list is cumulative (checked when both lists are filled in)."),
+            c("vasopressor_types_24h", "vasopressor_types_48h"), function(d) {
+              qc_dropped_drug(qc_chr(d, "vasopressor_types_24h"),
+                              qc_chr(d, "vasopressor_types_48h"))
             }),
-    qc_rule(id(2), "gating", "warning",
-            sprintf("%s 48h units are above 0 but the %s delay is missing.", label, label),
-            c(units, delay),
-            function(d) qc_gate(qc_num(d, units) > 0, is.na(qc_num(d, delay))))
+    dose_without_ne("VAS_007", "24h"),
+    dose_without_ne("VAS_008", "48h"),
+    ne_without_dose("VAS_009", "24h"),
+    ne_without_dose("VAS_010", "48h"),
+    qc_rule("VAS_011", "vasopressor", "error",
+            "Peak NE 48h is below peak NE 24h, although the 48h value is cumulative.",
+            c("peak_ne_24h_ug_kg_min", "peak_ne_48h_ug_kg_min"),
+            function(d) qc_num(d, "peak_ne_48h_ug_kg_min") < qc_num(d, "peak_ne_24h_ug_kg_min")),
+    qc_rule("VAS_012", "vasopressor", "error",
+            "Total NE 48h is below total NE 24h, although the 48h value is cumulative.",
+            c("total_ne_24h_ug_kg", "total_ne_48h_ug_kg"),
+            function(d) qc_num(d, "total_ne_48h_ug_kg") < qc_num(d, "total_ne_24h_ug_kg")),
+    qc_rule("VAS_013", "vasopressor", "error",
+            paste("No norepinephrine in 48 h (flag No, or the types list is filled in without it),",
+                  "but an NE delay is recorded."),
+            c("vasopressor_48h", "vasopressor_types_48h", "ne_delay_h"),
+            function(d) qc_gate(!qc_ne_given(d, "48h"), !is.na(qc_num(d, "ne_delay_h")))),
+    qc_rule("VAS_014", "vasopressor", "warning",
+            "Norepinephrine is listed in the 48h types but the NE delay is missing.",
+            c("vasopressor_types_48h", "ne_delay_h"),
+            function(d) {
+              qc_gate(qc_ne_listed(d, "vasopressor_types_48h"), is.na(qc_num(d, "ne_delay_h")))
+            }),
+    qc_rule("VAS_015", "vasopressor", "error",
+            "An NE delay below 24 h does not match norepinephrine in the 24h types.",
+            c("ne_delay_h", "vasopressor_24h", "vasopressor_types_24h"),
+            function(d) (qc_num(d, "ne_delay_h") < 24) != qc_ne_given(d, "24h"))
   )
 }
 
 qc_gating_rules <- function() {
-  albumin48 <- function(d) qc_num(d, "albumin20_48h_ml") + qc_num(d, "albumin5_48h_ml")
-  rules <- list(
+  list(
     qc_rule("GAT_001", "gating", "error",
-            "Albumin 24h = Yes does not match albumin (any) 24h volume above 0.",
-            c("albumin_24h", "albumin_any_24h_ml"),
-            function(d) qc_flag(d, "albumin_24h") != (qc_num(d, "albumin_any_24h_ml") > 0)),
+            paste("Mechanically ventilated 24h is Yes but 48h is No, although the 48h value is",
+                  "cumulative."),
+            c("mech_vent_24h", "mech_vent_48h"),
+            function(d) qc_flag(d, "mech_vent_24h") & !qc_flag(d, "mech_vent_48h")),
     qc_rule("GAT_002", "gating", "error",
-            "Albumin 48h = Yes does not match albumin 20% + 5% 48h volume above 0.",
-            c("albumin_48h", "albumin20_48h_ml", "albumin5_48h_ml"),
-            function(d) qc_flag(d, "albumin_48h") != (albumin48(d) > 0)),
-    qc_rule("GAT_003", "gating", "error",
-            "Albumin before ICU is Yes but albumin 48h is not Yes.",
-            c("albumin_pre_icu", "albumin_48h"),
-            function(d) qc_flag(d, "albumin_pre_icu") & !qc_flag(d, "albumin_48h"))
+            "Total graft surgeries is 0 but a time to the first graft surgery is recorded.",
+            c("graft_surgeries_total_n", "first_graft_surgery_time"),
+            function(d) {
+              qc_gate(qc_num(d, "graft_surgeries_total_n") == 0,
+                      !is.na(qc_num(d, "first_graft_surgery_time")))
+            }),
+    qc_rule("GAT_003", "gating", "warning",
+            "Total graft surgeries is above 0 but the time to the first graft surgery is missing.",
+            c("graft_surgeries_total_n", "first_graft_surgery_time"),
+            function(d) {
+              qc_gate(qc_num(d, "graft_surgeries_total_n") > 0,
+                      is.na(qc_num(d, "first_graft_surgery_time")))
+            })
   )
-  rules <- c(
-    rules,
-    qc_dependent_rules(4, "albumin_48h", "albumin_delay_h", qc_recorded_before_48h,
-                       "an albumin delay below 48 h"),
-    list(qc_rule("GAT_006", "gating", "error",
-                 "Venofundin 48h = Yes does not match a Venofundin volume above 0.",
-                 c("venofundin_48h", "venofundin_48h_ml"), function(d) {
-                   qc_flag(d, "venofundin_48h") != (qc_num(d, "venofundin_48h_ml") > 0)
-                 })),
-    qc_units_rules(7, "rbc"),
-    qc_units_rules(10, "ffp"),
-    list(
-      qc_rule("GAT_013", "gating", "error",
-              "Full thickness is No but a full thickness BSA above 0 is recorded.",
-              c("full_thickness", "full_thickness_bsa_pct"), function(d) {
-                qc_gate(!qc_flag(d, "full_thickness"),
-                        qc_nonzero(qc_num(d, "full_thickness_bsa_pct")))
-              }),
-      qc_rule("GAT_014", "gating", "error",
-              "Full thickness BSA is larger than TBSA burned.",
-              c("full_thickness_bsa_pct", "tbsa_burned_pct"),
-              function(d) qc_num(d, "full_thickness_bsa_pct") > qc_num(d, "tbsa_burned_pct")),
-      qc_rule("GAT_015", "gating", "error",
-              "Inhalation injury grade 3 is Yes but inhalation injury is not Yes.",
-              c("inhalation_injury_grade3", "inhalation_injury"), function(d) {
-                qc_flag(d, "inhalation_injury_grade3") & !qc_flag(d, "inhalation_injury")
-              }),
-      qc_rule("GAT_016", "gating", "error",
-              "CRRT is Yes but RRT is not Yes.", c("crrt", "rrt"),
-              function(d) qc_flag(d, "crrt") & !qc_flag(d, "rrt")),
-      qc_rule("GAT_017", "gating", "info",
-              "RRT is Yes but CRRT is No, so only intermittent RRT was used or CRRT is wrong.",
-              c("rrt", "crrt"), function(d) qc_flag(d, "rrt") & !qc_flag(d, "crrt"))
-    )
-  )
-  number <- 18
-  for (flag in names(qc_flag_dependents)) {
-    deps <- qc_flag_dependents[[flag]]
-    rules <- c(rules, qc_dependent_rules(number, flag, deps, qc_recorded,
-                                         paste(deps, collapse = " or ")))
-    number <- number + 2
+}
+
+qc_outcome_rules <- function() {
+  # The longer window contains the shorter one.
+  narrower <- function(id, short, long, label) {
+    qc_rule(id, "outcome", "error", sprintf("%s is Yes but %s is No.", label, long),
+            c(short, long), function(d) qc_flag(d, short) & !qc_flag(d, long))
   }
-  rules
+  # Counting for the 30 day columns may start at the burn or at ICU admission, so a stay of up
+  # to 28 days leaves room for the unknown start.
+  overlap <- function(id, icu, thirty, label) {
+    qc_rule(id, "outcome", "warning",
+            sprintf(paste("%s is Yes for the ICU stay and No for the first 30 days, although the",
+                          "ICU stay was 28 days or less, so the windows should overlap."), label),
+            c(icu, thirty, "icu_los_days"), function(d) {
+              qc_flag(d, icu) & !qc_flag(d, thirty) & qc_num(d, "icu_los_days") <= 28
+            })
+  }
+  list(
+    narrower("OUT_001", "aki_kdigo_1plus_3d", "aki_kdigo_1plus_30d", "AKI KDIGO 1 or higher 3d"),
+    narrower("OUT_002", "aki_kdigo_3_3d", "aki_kdigo_3_30d", "AKI KDIGO 3 3d"),
+    narrower("OUT_003", "aki_kdigo_3_3d", "aki_kdigo_1plus_3d", "AKI KDIGO 3 3d"),
+    narrower("OUT_004", "aki_kdigo_3_30d", "aki_kdigo_1plus_30d", "AKI KDIGO 3 30d"),
+    qc_rule("OUT_005", "outcome", "warning",
+            paste("RRT first 30d is Yes but AKI KDIGO 3 30d is No, although KDIGO counts RRT as",
+                  "stage 3 (checked when dialysis dependent CKD is No)."),
+            c("rrt_30d", "aki_kdigo_3_30d", "dialysis_dependent_ckd"), function(d) {
+              qc_flag(d, "rrt_30d") & !qc_flag(d, "aki_kdigo_3_30d") &
+                !qc_flag(d, "dialysis_dependent_ckd")
+            }),
+    overlap("OUT_006", "rrt_icu", "rrt_30d", "RRT"),
+    overlap("OUT_007", "sepsis_icu", "sepsis_30d", "Sepsis"),
+    overlap("OUT_008", "icu_mortality", "mortality_30d", "Mortality")
+  )
 }
 
 qc_date_rules <- function() {
-  before <- function(id, later, earlier, text) {
-    qc_rule(id, "date", "error", text, c(later, earlier),
-            function(d) qc_date(d, later) < qc_date(d, earlier))
-  }
-  rules <- list(
+  list(
     qc_rule("DAT_001", "date", "error",
             "Burn date is outside the inclusion period 2015-01-01 to 2023-12-31.", "burn_date",
             function(d) {
               b <- qc_date(d, "burn_date")
               b < qc_inclusion_start | b > qc_inclusion_end
-            }),
-    qc_rule("DAT_002", "date", "error",
-            "Burn is after ICU admission (date and time when both times are recorded).",
-            c("burn_date", "burn_time", "icu_admission_date", "icu_admission_time"),
-            function(d) {
-              hours <- qc_burn_to_icu_hours(d)
-              days <- qc_day_diff(qc_date(d, "icu_admission_date"), qc_date(d, "burn_date"))
-              ifelse(is.na(hours), days < 0, hours < 0)
-            }),
-    qc_rule("DAT_003", "date", "warning",
-            "ICU admission is over 48 h after the burn (over 2 days when a time is blank).",
-            c("burn_date", "burn_time", "icu_admission_date", "icu_admission_time"),
-            function(d) {
-              hours <- qc_burn_to_icu_hours(d)
-              days <- qc_day_diff(qc_date(d, "icu_admission_date"), qc_date(d, "burn_date"))
-              ifelse(is.na(hours), days > 2, hours > 48)
-            }),
-    qc_rule("DAT_004", "date", "error",
-            "The two ICU admission date columns differ.",
-            c("icu_admission_date", "outcome_icu_admission_date"), function(d) {
-              qc_date(d, "icu_admission_date") != qc_date(d, "outcome_icu_admission_date")
-            }),
-    before("DAT_005", "icu_discharge_date", "icu_admission_date",
-           "ICU discharge is before ICU admission."),
-    qc_rule("DAT_006", "date", "error",
-            "ICU readmission is not after ICU discharge.",
-            c("icu_readmission_date", "icu_discharge_date"),
-            function(d) qc_date(d, "icu_readmission_date") <= qc_date(d, "icu_discharge_date")),
-    before("DAT_007", "follow_up_end_date", "icu_discharge_date",
-           "End of follow-up is before ICU discharge."),
-    before("DAT_008", "vent_stop_date", "intubation_date",
-           "Ventilation stop is before intubation."),
-    before("DAT_009", "rrt_stop_date", "rrt_start_date", "RRT stop is before RRT start.")
-  )
-  for (k in seq_along(qc_event_dates)) {
-    rules[[length(rules) + 1]] <- local({
-      col <- qc_event_dates[k]
-      qc_rule(sprintf("DAT_%03d", 9 + k), "date", "error",
-              sprintf("%s is before the burn date or after the end of follow-up.", col),
-              c(col, "burn_date", "follow_up_end_date"), function(d) {
-                x <- qc_date(d, col)
-                qc_any_fail(x < qc_date(d, "burn_date"), x > qc_date(d, "follow_up_end_date"))
-              })
-    })
-  }
-  rules
-}
-
-qc_duration_rules <- function() {
-  span <- function(id, value, stop_col, start_col, text) {
-    qc_rule(id, "duration", "error", paste(text, qc_duration_note),
-            c(value, start_col, stop_col), function(d) {
-              qc_duration_off(qc_num(d, value),
-                              qc_day_diff(qc_date(d, stop_col), qc_date(d, start_col)))
             })
-  }
-  list(
-    span("DUR_001", "icu_los_days", "icu_discharge_date", "icu_admission_date",
-         "ICU length of stay does not match ICU discharge minus ICU admission."),
-    span("DUR_002", "mech_vent_days", "vent_stop_date", "intubation_date",
-         "Ventilation days do not match ventilation stop minus intubation."),
-    span("DUR_003", "crrt_days", "rrt_stop_date", "rrt_start_date",
-         "CRRT days do not match RRT stop minus RRT start."),
-    qc_rule("DUR_004", "duration", "error",
-            paste("Time to RRT does not match the first RRT date minus the burn date and time",
-                  "(midnight when the burn time is blank).", qc_duration_note),
-            c("rrt_start_days", "rrt_start_date", "burn_date", "burn_time"), function(d) {
-              burn_min <- qc_minutes(d, "burn_time")
-              burn_min[is.na(burn_min)] <- 0
-              plain <- qc_day_diff(qc_date(d, "rrt_start_date"), qc_date(d, "burn_date")) -
-                burn_min / 1440
-              qc_duration_off(qc_num(d, "rrt_start_days"), plain)
-            }),
-    qc_rule("DUR_005", "duration", "error",
-            "Hospital length of stay is shorter than ICU length of stay.",
-            c("hospital_los_days", "icu_los_days"),
-            function(d) qc_num(d, "hospital_los_days") < qc_num(d, "icu_los_days"))
-  )
-}
-
-qc_outcome_rules <- function() {
-  status <- function(d) tolower(qc_chr(d, "vital_status_follow_up"))
-  list(
-    qc_rule("OUT_001", "outcome", "error",
-            "In-ICU mortality is Yes but in-hospital mortality is not Yes.",
-            c("icu_mortality", "hospital_mortality"),
-            function(d) qc_flag(d, "icu_mortality") & !qc_flag(d, "hospital_mortality")),
-    qc_rule("OUT_002", "outcome", "error",
-            "In-hospital mortality is Yes but vital status at end of follow-up is Alive.",
-            c("hospital_mortality", "vital_status_follow_up"),
-            function(d) qc_flag(d, "hospital_mortality") & status(d) == "alive"),
-    qc_rule("OUT_003", "outcome", "info",
-            "In-hospital mortality is No and vital status is Dead, so death came after discharge.",
-            c("hospital_mortality", "vital_status_follow_up"),
-            function(d) !qc_flag(d, "hospital_mortality") & status(d) == "dead")
   )
 }
 
@@ -894,8 +607,8 @@ qc_rules <- function(codebook, ranges = read_qc_ranges()) {
   rules <- c(
     qc_structure_rules(codebook), qc_type_rules(codebook), qc_category_rules(codebook),
     qc_range_rules(codebook, ranges), qc_unit_rules(), qc_derived_rules(), qc_fluid_rules(),
-    qc_hemodynamic_rules(), qc_vasopressor_rules(), qc_gating_rules(), qc_date_rules(),
-    qc_duration_rules(), qc_outcome_rules(), qc_duplicate_rules(), qc_identifier_rules(codebook)
+    qc_hemodynamic_rules(), qc_lab_rules(), qc_vasopressor_rules(), qc_gating_rules(),
+    qc_date_rules(), qc_outcome_rules(), qc_duplicate_rules(), qc_identifier_rules(codebook)
   )
   ids <- vapply(rules, `[[`, character(1), "id")
   if (anyDuplicated(ids) > 0) {
@@ -988,46 +701,26 @@ qc_rule_summary <- function(rule, res, site) {
 # For each variable, TRUE where a blank cell is expected from another column, for example an
 # NE dose when no NE was given. Variables without an entry are never structurally missing.
 qc_structural_gates <- function() {
-  # force() binds the column now; the factories are called inside loops.
+  # force() binds the argument now; the factories are called more than once.
   is_no <- function(col) {
     force(col)
     function(d) qc_flag(d, col) %in% FALSE
   }
-  zero_units <- function(col) {
-    force(col)
-    function(d) qc_num(d, col) %in% 0
+  no_ne <- function(window) {
+    force(window)
+    function(d) qc_ne_given(d, window) %in% FALSE
   }
-  no_ne <- function(d) qc_no_ne(d) %in% TRUE
-  no_picco <- is_no("picco_use_0_48h")
-  gates <- list()
-  for (col in c("ne_delay_h", "total_ne_48h_ug_kg", "days_on_vp", "sap_before_ne_mmhg",
-                "map_before_ne_mmhg", "dap_before_ne_mmhg", "hr_before_ne_bpm")) {
-    gates[[col]] <- no_ne
-  }
-  gates$peak_ne_24h_ug_kg_min <- is_no("ne_24h")
-  gates$peak_ne_24_48h_ug_kg_min <- is_no("ne_24_48h")
-  gates$other_vp_24h <- function(d) rep(TRUE, nrow(d))
-  gates$other_vp_24_48h <- function(d) rep(TRUE, nrow(d))
-  gates$peak_other_vp_24h_ug_kg_min <- function(d) is.na(qc_chr(d, "other_vp_24h"))
-  gates$peak_other_vp_24_48h_ug_kg_min <- function(d) is.na(qc_chr(d, "other_vp_24_48h"))
-  for (col in qc_picco_columns) gates[[col]] <- no_picco
-  gates$ci_before_ne_l_min_m2 <- function(d) no_picco(d) | no_ne(d)
-  gates$cvp_before_ne_mmhg <- function(d) no_picco(d) | no_ne(d)
-  gates$full_thickness_bsa_pct <- is_no("full_thickness")
-  gates$albumin_delay_h <- is_no("albumin_48h")
-  gates$rbc_delay_h <- zero_units("rbc_48h_units")
-  gates$ffp_delay_h <- zero_units("ffp_48h_units")
-  gates$first_surgery_days <- zero_units("surgeries_total_n")
-  gates$last_graft_surgery_date <- function(d) {
-    zero_units("surgeries_total_n")(d) | is_no("graft_surgery_7d")(d)
-  }
-  gates$comorbidities_list <- function(d) {
-    Reduce(`&`, lapply(names(qc_comorbidity_flags), function(f) is_no(f)(d)))
-  }
-  for (flag in names(qc_flag_dependents)) {
-    for (col in qc_flag_dependents[[flag]]) gates[[col]] <- is_no(flag)
-  }
-  gates
+  list(
+    vasopressor_types_24h = is_no("vasopressor_24h"),
+    vasopressor_types_48h = is_no("vasopressor_48h"),
+    peak_ne_24h_ug_kg_min = no_ne("24h"), total_ne_24h_ug_kg = no_ne("24h"),
+    peak_ne_48h_ug_kg_min = no_ne("48h"), total_ne_48h_ug_kg = no_ne("48h"),
+    ne_delay_h = no_ne("48h"),
+    first_graft_surgery_time = function(d) qc_num(d, "graft_surgeries_total_n") %in% 0,
+    comorbidities_list = function(d) {
+      Reduce(`&`, lapply(names(qc_comorbidity_flags), function(f) is_no(f)(d)))
+    }
+  )
 }
 
 qc_missingness <- function(data, codebook, site) {

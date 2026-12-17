@@ -1,11 +1,13 @@
 # nolint start: object_usage_linter. Functions from the other R/ files are not visible here.
 pipeline_comparison_vars <- c(
   "age_years", "gender", "admission_weight_kg", "tbsa_burned_pct", "inhalation_injury",
-  "diabetes", "hypertension", "burn_to_icu_h", "any_ne_48h", "vasopressor_type", "peak_ne_48h",
-  "ne_delay_h", "any_other_vp_48h", "any_albumin_48h", "crystalloids_24h_ml_per_kg",
-  "crystalloids_48h_ml_per_kg", "crystalloids_24h_ml_per_kg_tbsa",
-  "crystalloids_24h_parkland_ratio", "total_fluids_48h_ml_per_kg", "hospital_mortality",
-  "hospital_los_days", "rrt", "sepsis", "diuresis_0_48h_ml_kg_h", "peak_lactate_0_24h_mmol_l",
+  "diabetes", "hypertension", "any_ne_48h", "vasopressor_type", "peak_ne_48h",
+  "total_ne_48h_ug_kg", "ne_delay_h", "any_other_vp_48h", "any_albumin_48h",
+  "crystalloids_24h_ml_per_kg", "crystalloids_48h_ml_per_kg", "crystalloids_24h_ml_per_kg_tbsa",
+  "crystalloids_24h_parkland_ratio", "first_graft_surgery_time", "icu_mortality",
+  "mortality_30d", "icu_los_days", "rrt_icu", "rrt_30d", "sepsis_icu", "sepsis_30d",
+  "aki_kdigo_1plus_30d", "aki_kdigo_3_30d", "mech_vent_48h", "diuresis_0_24h_ml_kg_h",
+  "diuresis_0_48h_ml_kg_h", "peak_lactate_0_24h_mmol_l", "peak_lactate_0_48h_mmol_l",
   "peak_creatinine_0_72h_umol_l", "lowest_map_48h_mmhg", "highest_pulse_48h_bpm"
 )
 

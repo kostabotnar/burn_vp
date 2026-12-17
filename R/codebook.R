@@ -53,5 +53,6 @@ read_codebook <- function(path) {
   cb[order(cb$position), , drop = FALSE]
 }
 
-# Columns whose cell can name several drugs. "No" or "None" there means no drug was given.
-drug_list_columns <- c("other_vp_24h", "other_vp_24_48h")
+# Columns whose cell can name several drugs. "No" or "None" there means no drug was given. The 48h
+# list is cumulative, so it holds the drugs of the 24h list as well.
+drug_list_columns <- c("vasopressor_types_24h", "vasopressor_types_48h")

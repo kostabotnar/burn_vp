@@ -91,7 +91,7 @@ fig_distributions <- function(data) {
   d$peak_ne_48h[!d$any_ne_48h %in% "Yes"] <- NA
   vars <- c("tbsa_burned_pct", "age_years", "crystalloids_24h_ml_per_kg",
             "crystalloids_48h_ml_per_kg", "peak_ne_48h", "ne_delay_h", "lowest_map_48h_mmhg",
-            "highest_pulse_48h_bpm")
+            "highest_pulse_48h_bpm", "peak_lactate_0_48h_mmol_l")
   vars <- vars[vars %in% names(d)]
   labels <- as.list(vapply(vars, variable_label, character(1)))
   names(labels) <- vars
@@ -178,26 +178,6 @@ fig_missingness <- function(missingness, max_variables = 40) {
     )
 }
 
-# Hours from the burn to ICU admission, first NE and first surgery.
-fig_timeline <- function(data) {
-  d <- if ("burn_to_icu_h" %in% names(data)) data else derive_analysis_variables(data)
-  vars <- c("burn_to_icu_h", "ne_delay_h", "first_surgery_h")
-  labels <- list(burn_to_icu_h = "Burn to ICU admission (hours)",
-                 ne_delay_h = "Burn to first NE (hours, NE-treated)",
-                 first_surgery_h = "Burn to first surgery (hours)")
-  df <- long_variables(d, vars, labels)
-  box_with_points(df, "site", "value") +
-    ggplot2::coord_flip() +
-    ggplot2::facet_wrap(~variable, ncol = 1, scales = "free_y") +
-    site_scale(df$site) +
-    ggplot2::scale_x_discrete(limits = rev) +
-    ggplot2::guides(colour = ggplot2::guide_legend(override.aes = list(size = 3.5, alpha = 1))) +
-    ggplot2::labs(x = NULL, y = "Hours", title = "Timing of care after the burn",
-                  subtitle = "Box: median and quartiles. Points: individual patients.") +
-    theme_burn() +
-    ggplot2::theme(axis.text.y = ggplot2::element_text(colour = fig_colours$ink_secondary))
-}
-
 # Wilson score interval for a proportion.
 wilson_ci <- function(x, n, conf = 0.95) {
   z <- stats::qnorm(1 - (1 - conf) / 2)
@@ -209,7 +189,8 @@ wilson_ci <- function(x, n, conf = 0.95) {
 
 binary_figure_vars <- list(
   Exposure = c("any_ne_48h", "any_other_vp_48h", "any_albumin_48h"),
-  Outcome = c("hospital_mortality", "rrt", "sepsis")
+  Outcome = c("icu_mortality", "mortality_30d", "rrt_icu", "rrt_30d", "sepsis_icu", "sepsis_30d",
+              "aki_kdigo_3_30d", "mech_vent_48h")
 )
 
 # Proportions with 95 % Wilson intervals for the binary exposures and outcomes.
@@ -304,10 +285,10 @@ save_figure <- function(plot, path, width = 8, height = 5) {
 
 figure_catalogue <- function() {
   data.frame(
-    id = c("distributions", "fluid_vs_tbsa", "missingness", "timeline", "binary", "correlation"),
+    id = c("distributions", "fluid_vs_tbsa", "missingness", "binary", "correlation"),
     title = c("Distributions by site", "Crystalloids against burn size",
-              "Missing values in key variables", "Timing after the burn",
-              "Binary exposures and outcomes", "Correlations"),
+              "Missing values in key variables", "Binary exposures and outcomes",
+              "Correlations"),
     caption = c(
       paste("Key continuous variables by site. Each box shows the median and quartiles and",
             "each point is one patient. Peak NE rate and NE delay include only patients who",
@@ -316,8 +297,6 @@ figure_catalogue <- function() {
             "Parkland volume of 4 mL/kg/%TBSA."),
       paste("Percentage of unexpected missing values in key variables, by site. Values that",
             "are blank by design are not counted."),
-      paste("Hours from the burn to ICU admission, to the first NE and to the first surgery,",
-            "by site."),
       paste("Proportion of patients with each binary exposure or outcome, by site, with 95%",
             "Wilson confidence intervals."),
       paste("Spearman correlations between key continuous exposures and covariates, using",
@@ -328,13 +307,11 @@ figure_catalogue <- function() {
       paste("Scatter plot of crystalloid volume per kg against TBSA, coloured by site, with a line",
             "for the Parkland formula."),
       "Heatmap of the percentage of unexpected missing values for each key variable and site.",
-      paste("Box plots with points of hours from burn to ICU admission, first NE and first surgery",
-            "by site."),
       paste("Dot and interval chart of proportions with confidence intervals for binary exposures",
             "and outcomes by site."),
       "Heatmap of Spearman correlation coefficients between key variables."
     ),
-    width = c(11, 8, 6.5, 8, 8, 9), height = c(6, 5.5, 8.5, 6.5, 5, 7.5),
+    width = c(11, 8, 6.5, 8, 9), height = c(6, 5.5, 8.5, 5.5, 7.5),
     stringsAsFactors = FALSE
   )
 }
@@ -345,7 +322,6 @@ build_profile_figures <- function(data, missingness, correlation) {
     distributions = fig_distributions(data),
     fluid_vs_tbsa = fig_fluid_vs_tbsa(data),
     missingness = fig_missingness(missingness),
-    timeline = fig_timeline(data),
     binary = fig_binary_proportions(data),
     correlation = fig_correlation(correlation)
   )
