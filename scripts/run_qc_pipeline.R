@@ -1,5 +1,5 @@
-# Runs the data quality and profiling pipeline on one or more site files in the NBC template
-# layout. Patient-level data stays inside the project's output/ folder.
+# Runs the data quality and profiling pipeline on one or more site files in the final NBC
+# layout (67 columns). Patient-level data stays inside the project's output/ folder.
 #
 # Usage (from any working directory; the project's renv library is activated automatically.
 # If it reports missing packages, run renv::restore() once in R opened in the project folder):
