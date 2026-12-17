@@ -40,7 +40,6 @@ test_that("every figure function returns a ggplot on two-site data", {
   expect_plot(fig_distributions(fig_data))
   expect_plot(fig_fluid_vs_tbsa(fig_data))
   expect_plot(fig_missingness(fig_qc$missingness))
-  expect_plot(fig_timeline(fig_data))
   expect_plot(fig_binary_proportions(fig_data))
   expect_plot(fig_correlation(fig_corr))
 })
@@ -49,8 +48,33 @@ test_that("figures also work with a single site and with underived data", {
   one <- fig_data[fig_data$site == "NBC", ]
   expect_plot(fig_distributions(one))
   expect_plot(fig_binary_proportions(one))
-  raw <- fig_data[, !names(fig_data) %in% c("peak_ne_48h", "any_ne_48h", "burn_to_icu_h")]
-  expect_plot(fig_timeline(raw))
+  raw <- fig_data[, !names(fig_data) %in% c("peak_ne_48h", "any_ne_48h", "any_other_vp_48h")]
+  expect_plot(fig_distributions(raw))
+  expect_plot(fig_binary_proportions(raw))
+})
+
+test_that("the timeline figure is gone and the catalogue lists five figures", {
+  expect_false(exists("fig_timeline"))
+  expect_equal(figure_catalogue()$id,
+               c("distributions", "fluid_vs_tbsa", "missingness", "binary", "correlation"))
+  expect_false(any(grepl("timeline|first surgery", unlist(figure_catalogue()), ignore.case = TRUE)))
+})
+
+test_that("the binary figure shows the new outcomes with unique labels", {
+  vars <- unlist(binary_figure_vars)
+  expect_true(all(c("icu_mortality", "mortality_30d", "rrt_icu", "sepsis_30d") %in% vars))
+  expect_true(all(vars %in% names(fig_data)))
+  labels <- vapply(vars, variable_label, character(1))
+  expect_false(anyDuplicated(unname(labels)) > 0)
+  built <- ggplot2::ggplot_build(fig_binary_proportions(fig_data))
+  expect_equal(length(unique(built$layout$layout$PANEL)), 2)
+})
+
+test_that("figures work with a single patient", {
+  one <- fig_data[1, ]
+  expect_plot(fig_distributions(one))
+  expect_plot(fig_binary_proportions(one))
+  expect_plot(fig_fluid_vs_tbsa(one))
 })
 
 test_that("build_profile_figures matches the catalogue", {

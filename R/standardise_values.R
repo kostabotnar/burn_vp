@@ -2,20 +2,16 @@
 # being standardised (case-insensitive), so the table is safe to apply to every column.
 categorical_synonyms <- data.frame(
   synonym = c("m", "mann", "man", "f", "k", "kvinne", "woman",
-              "noradrenaline", "adrenaline", "adrenalin", "phenylephrine", "phenylepinephrine",
-              "dobutamin", "ephedrin", "others (leave comment)"),
+              "noradrenaline", "noradrenalin", "adrenaline", "adrenalin", "phenylephrine",
+              "phenylepinephrine", "dobutamin", "ephedrin", "others (leave comment)"),
   target = c("Male", "Male", "Male", "Female", "Female", "Female", "Female",
-             "Norepinephrine", "Epinephrine", "Epinephrine", "Phenylephrine", "Phenylephrine",
-             "Dobutamine", "Ephedrine", "Others"),
+             "Norepinephrine", "Norepinephrine", "Epinephrine", "Epinephrine", "Phenylephrine",
+             "Phenylephrine", "Dobutamine", "Ephedrine", "Others"),
   stringsAsFactors = FALSE
 )
 
 # A cell holding only one of these words means "no value" in binary and categorical columns.
 not_available_words <- c("not available", "n/a", "na", "unknown", "not known")
-
-# Numeric columns where a fraction between 0 (excluded) and 1 is a percentage written as a
-# fraction (0.43 for 43 %).
-fraction_pct_columns <- "hematocrit_0_24h_pct"
 
 binary_map <- c(
   yes = "Yes", y = "Yes", ja = "Yes", j = "Yes", true = "Yes", "1" = "Yes",
@@ -91,7 +87,6 @@ empty_unmapped <- function() {
 # raw_value. A cell that is only "No" or "None" in drug_list_columns becomes NA (rule no_drug),
 # and in comorbidities_list too (rule no_item). A binary or categorical cell that is only
 # "Not available", "N/A", "NA", "Unknown" or "Not known" becomes NA (rule not_available).
-# Fractions in fraction_pct_columns are multiplied by 100 (rule fraction_to_pct).
 standardise_values <- function(data, codebook) {
   acc <- new.env()
   acc$logs <- list()
@@ -114,17 +109,6 @@ standardise_values <- function(data, codebook) {
     col <- codebook$name[i]
     type <- codebook$type[i]
     if (!col %in% names(data)) next
-    if (is.numeric(data[[col]])) {
-      if (col %in% fraction_pct_columns) {
-        v <- data[[col]]
-        frac <- which(!is.na(v) & v > 0 & v <= 1)
-        add_log(frac, col, as.character(v[frac]), as.character(round(v[frac] * 100, 10)),
-                "fraction_to_pct")
-        v[frac] <- round(v[frac] * 100, 10)
-        data[[col]] <- v
-      }
-      next
-    }
     if (!is.character(data[[col]])) next
     x <- data[[col]]
     present <- which(!is.na(x))

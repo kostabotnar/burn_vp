@@ -37,13 +37,28 @@ test_that("the report has every section, figures with alt text, and no patient d
   path <- build_report(dir)
   html <- paste(readLines(path, warn = FALSE, encoding = "UTF-8"), collapse = "\n")
   for (h in report_sections) expect_true(grepl(h, html, fixed = TRUE), info = h)
-  expect_equal(lengths(regmatches(html, gregexpr("data:image/png;base64,", html))), 6)
-  expect_equal(lengths(regmatches(html, gregexpr("<img [^>]*alt=\"[^\"]+\"", html))), 6)
+  n_figures <- nrow(figure_catalogue())
+  expect_equal(lengths(regmatches(html, gregexpr("data:image/png;base64,", html))), n_figures)
+  expect_equal(lengths(regmatches(html, gregexpr("<img [^>]*alt=\"[^\"]+\"", html))), n_figures)
   expect_false(grepl("SYN-0", html, fixed = TRUE))
   expect_false(grepl("[\u2013\u2014]", html))
   expect_false(grepl("<script|https?://", html))
   expect_true(grepl("findings in total", html, fixed = TRUE))
   expect_false(grepl("age_years=150", html, fixed = TRUE))
+})
+
+test_that("the report states the assumptions of the final layout", {
+  dir <- local_output_dir()
+  html <- paste(readLines(build_report(dir), warn = FALSE, encoding = "UTF-8"), collapse = "
+")
+  for (text in c("cumulative from the burn", "3 day and 30 day columns", "h/days",
+                 "no ICU admission date", "inotropes such as dobutamine",
+                 "Crystalloids exclude albumin", "ICU survivors")) {
+    expect_true(grepl(text, html, fixed = TRUE), info = text)
+  }
+  for (old in c("Hematocrit", "hospital stay", "Hospital stay", "First surgery is given in days")) {
+    expect_false(grepl(old, html, fixed = TRUE), info = old)
+  }
 })
 
 test_that("write_html_report only writes inside output/", {

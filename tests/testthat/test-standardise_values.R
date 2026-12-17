@@ -3,8 +3,8 @@ std_codebook <- function() {
     position = 1:8,
     source_name = paste("Column", 1:8),
     section = "S",
-    name = c("flag", "gender", "comorbidities_list", "other_vp_24h", "note", "age", "when",
-             "clock"),
+    name = c("flag", "gender", "comorbidities_list", "vasopressor_types_24h", "note", "age",
+             "when", "clock"),
     type = c("binary", "categorical", "categorical", "categorical", "text", "numeric", "date",
              "time"),
     unit = NA_character_,
@@ -23,8 +23,8 @@ std_codebook <- function() {
 std_data <- function(...) {
   d <- data.frame(
     site = "NBC", flag = NA_character_, gender = NA_character_, comorbidities_list = NA_character_,
-    other_vp_24h = NA_character_, note = NA_character_, age = 1, when = as.Date("2020-01-01"),
-    clock = "07:05", stringsAsFactors = FALSE
+    vasopressor_types_24h = NA_character_, note = NA_character_, age = 1,
+    when = as.Date("2020-01-01"), clock = "07:05", stringsAsFactors = FALSE
   )
   args <- list(...)
   d <- d[rep(1, if (length(args)) max(lengths(args)) else 1), ]
@@ -54,26 +54,27 @@ test_that("unmapped binary values are kept and listed, never set to NA", {
 test_that("categorical values match case-insensitively and by synonym", {
   d <- std_data(
     gender = c("male", " FEMALE ", "m", "Mann", "man", "F", "k", "Kvinne", "woman", "Male", "x"),
-    other_vp_24h = c("epinephrine", "adrenaline", "Noradrenaline", "phenylephrine",
-                     "Phenylepinephrine", "dobutamin", "Dopamine", "VASOPRESSIN", "foo", NA, NA)
+    vasopressor_types_24h = c("epinephrine", "adrenaline", "Noradrenaline", "phenylephrine",
+                              "Phenylepinephrine", "dobutamin", "Dopamine", "VASOPRESSIN", "foo",
+                              NA, NA)
   )
   res <- standardise_values(d, std_codebook())
   expect_equal(res$gender, c("Male", "Female", "Male", "Male", "Male", "Female", "Female",
                              "Female", "Female", "Male", "x"))
-  # Norepinephrine is not a level of other_vp_24h, so noradrenaline stays unchanged.
-  expect_equal(res$other_vp_24h, c("Epinephrine", "Epinephrine", "Noradrenaline", "Phenylephrine",
-                                   "Phenylephrine", "Dobutamine", "Dopamine", "Vasopressin",
-                                   "foo", NA, NA))
+  # Norepinephrine is not a level of vasopressor_types_24h, so noradrenaline stays unchanged.
+  expect_equal(res$vasopressor_types_24h,
+               c("Epinephrine", "Epinephrine", "Noradrenaline", "Phenylephrine", "Phenylephrine",
+                 "Dobutamine", "Dopamine", "Vasopressin", "foo", NA, NA))
   unm <- attr(res, "unmapped_values")
-  expect_equal(unm$column, c("other_vp_24h", "other_vp_24h", "gender"))
+  expect_equal(unm$column, c("vasopressor_types_24h", "vasopressor_types_24h", "gender"))
   expect_equal(unm$raw_value, c("Noradrenaline", "foo", "x"))
 })
 
 test_that("a synonym is used when its target level exists", {
   cb <- std_codebook()
   cb$allowed_values[4] <- "Norepinephrine|Epinephrine"
-  res <- standardise_values(std_data(other_vp_24h = c("noradrenaline", "Adrenaline")), cb)
-  expect_equal(res$other_vp_24h, c("Norepinephrine", "Epinephrine"))
+  res <- standardise_values(std_data(vasopressor_types_24h = c("noradrenaline", "Adrenaline")), cb)
+  expect_equal(res$vasopressor_types_24h, c("Norepinephrine", "Epinephrine"))
 })
 
 test_that("comorbidity lists are split, de-duplicated and ordered by allowed values", {
@@ -97,27 +98,28 @@ test_that("comorbidity lists are split, de-duplicated and ordered by allowed val
 test_that("other vasopressor cells are lists; Adrenalin and Ephedrin are synonyms", {
   cb <- std_codebook()
   cb$allowed_values[4] <- "Epinephrine|Vasopressin|Ephedrine|Others"
-  d <- std_data(other_vp_24h = c("Vasopressin, Adrenalin", "Ephedrine", "ephedrin; vasopressin",
-                                 "Vasopressin, Noradrenalin"))
+  d <- std_data(vasopressor_types_24h = c("Vasopressin, Adrenalin", "Ephedrine",
+                                          "ephedrin; vasopressin", "Vasopressin, Noradrenalin"))
   res <- standardise_values(d, cb)
-  expect_equal(res$other_vp_24h, c("Epinephrine, Vasopressin", "Ephedrine",
-                                   "Vasopressin, Ephedrine", "Vasopressin, Noradrenalin"))
+  expect_equal(res$vasopressor_types_24h,
+               c("Epinephrine, Vasopressin", "Ephedrine", "Vasopressin, Ephedrine",
+                 "Vasopressin, Noradrenalin"))
   expect_equal(attr(res, "unmapped_values")$raw_value, "Noradrenalin")
 })
 
 test_that("No and None in an other vasopressor column become NA and are logged", {
-  d <- std_data(other_vp_24h = c("No", " none ", "NONE", "Ephedrine", NA),
+  d <- std_data(vasopressor_types_24h = c("No", " none ", "NONE", "Ephedrine", NA),
                 gender = c("No", "None", NA, NA, NA))
   cb <- std_codebook()
   cb$allowed_values[4] <- "Epinephrine|Ephedrine|Others"
   res <- standardise_values(d, cb)
-  expect_equal(res$other_vp_24h, c(NA, NA, NA, "Ephedrine", NA))
+  expect_equal(res$vasopressor_types_24h, c(NA, NA, NA, "Ephedrine", NA))
   log <- attr(res, "recode_log")
   expect_equal(log$row, 1:3)
   expect_equal(log$raw_value, c("No", " none ", "NONE"))
   expect_true(all(is.na(log$new_value)))
   expect_true(all(log$rule == "no_drug"))
-  expect_false("other_vp_24h" %in% attr(res, "unmapped_values")$column)
+  expect_false("vasopressor_types_24h" %in% attr(res, "unmapped_values")$column)
   expect_equal(res$gender, c("No", "None", NA, NA, NA))
 })
 
@@ -168,21 +170,22 @@ test_that("an empty log has the right columns and existing attributes are kept",
 
 test_that("the project codebook has the Phenylephrine level", {
   cb <- read_codebook(testthat::test_path("..", "..", "metadata", "codebook.csv"))
-  levels <- strsplit(cb$allowed_values[cb$name == "other_vp_24h"], "|", fixed = TRUE)[[1]]
+  levels <- strsplit(cb$allowed_values[cb$name == "vasopressor_types_24h"], "|",
+                     fixed = TRUE)[[1]]
   expect_true("Phenylephrine" %in% levels)
   expect_false("Phenylepinephrine" %in% levels)
 })
 
 test_that("the project codebook allows Ephedrine for both other vasopressor columns", {
   cb <- read_codebook(testthat::test_path("..", "..", "metadata", "codebook.csv"))
-  for (nm in c("other_vp_24h", "other_vp_24_48h")) {
+  for (nm in c("vasopressor_types_24h", "vasopressor_types_48h")) {
     levels <- strsplit(cb$allowed_values[cb$name == nm], "|", fixed = TRUE)[[1]]
     expect_true("Ephedrine" %in% levels)
   }
-  d <- std_data(other_vp_24h = "Ephedrine")
+  d <- std_data(vasopressor_types_24h = "Ephedrine")
   cb2 <- std_codebook()
-  cb2$allowed_values[4] <- cb$allowed_values[cb$name == "other_vp_24h"]
-  expect_equal(standardise_values(d, cb2)$other_vp_24h, "Ephedrine")
+  cb2$allowed_values[4] <- cb$allowed_values[cb$name == "vasopressor_types_24h"]
+  expect_equal(standardise_values(d, cb2)$vasopressor_types_24h, "Ephedrine")
 })
 
 test_that("clean synthetic data passes through unchanged", {
@@ -258,23 +261,23 @@ test_that("no codebook level collides with the not_available words", {
                                      "|", fixed = TRUE)[[1]])
 })
 
-test_that("hematocrit fractions are multiplied by 100 and logged", {
-  cb <- std_codebook()
-  cb$name[6] <- "hematocrit_0_24h_pct"
-  d <- std_data(age = c(0.45, 45, 0, 1, 1.5, NA, 0.43))
-  names(d)[names(d) == "age"] <- "hematocrit_0_24h_pct"
-  res <- standardise_values(d, cb)
-  expect_equal(res$hematocrit_0_24h_pct, c(45, 45, 0, 100, 1.5, NA, 43))
-  log <- attr(res, "recode_log")
-  expect_equal(log$row, c(1, 4, 7))
-  expect_equal(log$raw_value, c("0.45", "1", "0.43"))
-  expect_equal(log$new_value, c("45", "100", "43"))
-  expect_true(all(log$rule == "fraction_to_pct"))
-  expect_true(is.numeric(res$hematocrit_0_24h_pct))
+test_that("numeric columns are left alone, also a hematocrit-like fraction", {
+  res <- standardise_values(std_data(age = c(0.5, 40, 0.43)), std_codebook())
+  expect_equal(res$age, c(0.5, 40, 0.43))
+  expect_equal(nrow(attr(res, "recode_log")), 0)
 })
 
-test_that("numeric columns without a fraction rule are left alone", {
-  res <- standardise_values(std_data(age = c(0.5, 40)), std_codebook())
-  expect_equal(res$age, c(0.5, 40))
-  expect_equal(nrow(attr(res, "recode_log")), 0)
+test_that("noradrenalin (Norwegian spelling) maps to Norepinephrine", {
+  cb <- std_codebook()
+  cb$allowed_values[4] <- "Norepinephrine|Epinephrine|Dobutamine|Others"
+  d <- std_data(vasopressor_types_24h = c("Noradrenalin", "noradrenalin, Dobutamin",
+                                          "Noradrenaline; Adrenalin"))
+  res <- standardise_values(d, cb)
+  expect_equal(res$vasopressor_types_24h,
+               c("Norepinephrine", "Norepinephrine, Dobutamine", "Norepinephrine, Epinephrine"))
+  expect_equal(nrow(attr(res, "unmapped_values")), 0)
+})
+
+test_that("the project drug list columns hold the vasopressor types", {
+  expect_equal(drug_list_columns, c("vasopressor_types_24h", "vasopressor_types_48h"))
 })

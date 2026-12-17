@@ -70,22 +70,46 @@ codebook_path <- normalizePath(
   mustWork = FALSE
 )
 
-test_that("the project codebook loads and has 196 unique rows", {
+test_that("the project codebook loads and has 67 unique rows", {
   cb <- read_codebook(codebook_path)
-  expect_equal(nrow(cb), 196)
-  expect_equal(cb$position, 1:196)
+  expect_equal(nrow(cb), 67)
+  expect_equal(cb$position, 1:67)
   expect_false(anyDuplicated(cb$name) > 0)
   expect_true(all(cb$name != ""))
-  expect_true(all(c("icu_admission_date", "outcome_icu_admission_date") %in% cb$name))
   expect_false(any(is.na(cb$key_variable)))
+  expect_equal(cb$name[c(1, 26, 28, 44, 63, 67)],
+               c("patient_id", "burn_date", "crystalloids_24h_ml", "lowest_map_24h_mmhg",
+                 "first_graft_surgery_time", "icu_los_days"))
+  expect_setequal(cb$name[!cb$key_variable], c("patient_id", "comorbidities_list"))
+  expect_equal(unique(cb$section),
+               c("Baseline variables", "Burn injury", "Treament interventions",
+                 "Clinical outcomes"))
 })
 
-test_that("codebook source_name matches the real template header", {
-  template <- "/home/kobotnar/data/src/burn_vp/NBC_dataset_template.xlsx"
-  skip_if_not(file.exists(template))
-  # Only the header rows are read, never the example patient.
+test_that("the codebook lists the drug levels and the open questions", {
+  cb <- read_codebook(codebook_path)
+  drugs <- paste("Norepinephrine", "Epinephrine", "Phenylephrine", "Vasopressin", "Dobutamine",
+                 "Dopamine", "Ephedrine", "Others", sep = "|")
+  expect_equal(cb$allowed_values[cb$name %in% drug_list_columns], c(drugs, drugs))
+  expect_equal(cb$allowed_values[cb$name == "burn_mechanism"],
+               "Flame|Scald|High voltage electrical|Low voltage electrical|Chemical|Contact|Sauna")
+  expect_true(is.na(cb$unit[cb$name == "first_graft_surgery_time"]))
+  expect_match(cb$notes[cb$name == "first_graft_surgery_time"], "hours or days")
+  expect_match(cb$notes[cb$name == "aki_kdigo_3_30d"], "burn or at ICU admission")
+  expect_match(cb$notes[cb$name == "crystalloids_48h_ml"], "cumulative 0-48h")
+})
+
+# The example file holds two fictional patients, so its headers can be read safely. Only the
+# header rows are read here.
+example_file <- normalizePath(
+  testthat::test_path("..", "..", "output", "Finalized NBC dataset with fictional patients.xlsx"),
+  mustWork = FALSE
+)
+
+test_that("codebook source_name and section match the final NBC file", {
+  skip_if_not(file.exists(example_file))
   hdr <- suppressMessages(readxl::read_excel(
-    template, sheet = "Ark1", col_names = FALSE, col_types = "text", n_max = 2
+    example_file, sheet = "Ark1", col_names = FALSE, col_types = "text", n_max = 2
   ))
   cb <- read_codebook(codebook_path)
   expect_equal(ncol(hdr), nrow(cb))

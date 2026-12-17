@@ -70,8 +70,8 @@ numeric_stats <- function(x) {
     median = q[2], q1 = q[1], q3 = q[3], min = min(x), max = max(x))
 }
 
-# Counts per level, with a "(missing)" row. A comorbidity list cell can hold several levels, so
-# its levels are counted per patient.
+# Counts per level, with a "(missing)" row. A comorbidity or drug list cell can hold several
+# levels, so its levels are counted per patient.
 level_counts <- function(x, levels, split_list) {
   total <- length(x)
   if (split_list) {
@@ -116,7 +116,9 @@ profile_variables <- function(data, codebook) {
         )
       } else {
         levels <- strsplit(codebook$allowed_values[i], "|", fixed = TRUE)[[1]]
-        lc <- level_counts(x, levels, split_list = nm == "comorbidities_list")
+        # drug_list_columns lives in R/codebook.R, which lintr does not see from this file.
+        is_list <- nm %in% c("comorbidities_list", drug_list_columns) # nolint: object_usage_linter.
+        lc <- level_counts(x, levels, split_list = is_list)
         cat_rows[[length(cat_rows) + 1]] <- cbind(variable = nm, site = s, lc,
                                                   stringsAsFactors = FALSE)
       }
@@ -135,100 +137,80 @@ profile_variables <- function(data, codebook) {
   list(numeric = numeric_df, categorical = cat_df)
 }
 
-is_yes <- function(x) {
-  out <- rep(NA, length(x))
-  out[x %in% "Yes"] <- TRUE
-  out[x %in% "No"] <- FALSE
-  out
-}
-
 yes_no <- function(x) ifelse(is.na(x), NA_character_, ifelse(x, "Yes", "No"))
 
 col_or_na <- function(data, col, na = NA_real_) {
   if (col %in% names(data)) data[[col]] else rep(na, nrow(data))
 }
 
-clock_minutes <- function(x) {
-  x <- as.character(x)
-  ok <- !is.na(x) & grepl("^([01]?[0-9]|2[0-3]):[0-5][0-9]$", x)
-  out <- rep(NA_real_, length(x))
-  out[ok] <- as.numeric(sub(":.*", "", x[ok])) * 60 + as.numeric(sub(".*:", "", x[ok]))
-  out
-}
-
 # Divides, returning NA when the denominator is missing or not positive.
 safe_ratio <- function(num, den) ifelse(!is.na(den) & den > 0, num / den, NA_real_)
 
-# NA is read as 0 only where the matching "Yes/No" flag says No (the dose is blank by design).
-rate_if_flag <- function(rate, flag) {
-  ifelse(is.na(rate) & flag %in% "No", 0, rate)
+# Drugs of each cell of a list column, as a list of character vectors (empty for a blank cell).
+list_items <- function(x) {
+  lapply(as.character(x), function(cell) {
+    if (is.na(cell)) character() else trimws(strsplit(cell, "[,;]")[[1]])
+  })
 }
 
-# Fluid columns for 24h and 48h are treated as cumulative from the burn. Albumin is not part of
-# crystalloids or total fluids. Blank "other vasopressor" columns mean none was given.
-# Adds columns and leaves every existing column unchanged. `unmasked` holds the same rows before
-# mask_flagged_values(); only the other vasopressor flag reads it.
+# The fluid and drug columns for 24h and 48h are cumulative from the burn. Albumin is not part of
+# the crystalloids. Adds columns and leaves every existing column unchanged. `unmasked` holds the
+# same rows before mask_flagged_values(). A list that holds one unrecognised drug is masked as a
+# whole, but the patient still got the recognised drugs and some other drug, so the drug lists
+# are read from `unmasked`.
 derive_analysis_variables <- function(data, unmasked = data) {
   weight <- as.numeric(col_or_na(data, "admission_weight_kg"))
   tbsa <- as.numeric(col_or_na(data, "tbsa_burned_pct"))
   for (w in c("24h", "48h")) {
-    for (kind in c("crystalloids", "total_fluids")) {
-      ml <- as.numeric(col_or_na(data, sprintf("%s_%s_ml", kind, w)))
-      per_kg <- safe_ratio(ml, weight)
-      data[[sprintf("%s_%s_ml_per_kg", kind, w)]] <- per_kg
-      data[[sprintf("%s_%s_ml_per_kg_tbsa", kind, w)]] <- safe_ratio(per_kg, tbsa)
-    }
+    per_kg <- safe_ratio(as.numeric(col_or_na(data, sprintf("crystalloids_%s_ml", w))), weight)
+    data[[sprintf("crystalloids_%s_ml_per_kg", w)]] <- per_kg
+    data[[sprintf("crystalloids_%s_ml_per_kg_tbsa", w)]] <- safe_ratio(per_kg, tbsa)
   }
   data$parkland_24h_ml <- ifelse(!is.na(weight) & !is.na(tbsa) & weight > 0 & tbsa > 0,
                                  4 * weight * tbsa, NA_real_)
   data$crystalloids_24h_parkland_ratio <-
     safe_ratio(as.numeric(col_or_na(data, "crystalloids_24h_ml")), data$parkland_24h_ml)
 
-  ne24 <- col_or_na(data, "ne_24h", NA_character_)
-  ne2448 <- col_or_na(data, "ne_24_48h", NA_character_)
-  ne48 <- col_or_na(data, "ne_48h", NA_character_)
-  any_yes <- is_yes(ne24) %in% TRUE | is_yes(ne2448) %in% TRUE | is_yes(ne48) %in% TRUE
-  all_no <- ne48 %in% "No" | (ne24 %in% "No" & ne2448 %in% "No")
-  data$any_ne_48h <- yes_no(ifelse(any_yes, TRUE, ifelse(all_no, FALSE, NA)))
+  list24 <- col_or_na(unmasked, "vasopressor_types_24h", NA_character_)
+  list48 <- col_or_na(unmasked, "vasopressor_types_48h", NA_character_)
+  items24 <- list_items(list24)
+  items48 <- list_items(list48)
+  has_ne <- function(items) vapply(items, function(i) "Norepinephrine" %in% i, logical(1))
+  has_other <- function(items) vapply(items, function(i) any(i != "Norepinephrine"), logical(1))
+  flag48 <- col_or_na(data, "vasopressor_48h", NA_character_)
+  filled48 <- !is.na(list48)
+  dose_above_0 <- Reduce(`|`, lapply(
+    c("peak_ne_24h_ug_kg_min", "peak_ne_48h_ug_kg_min", "total_ne_24h_ug_kg",
+      "total_ne_48h_ug_kg"),
+    function(col) {
+      x <- as.numeric(col_or_na(data, col))
+      !is.na(x) & x > 0
+    }
+  ))
+  ne_yes <- has_ne(items24) | has_ne(items48) | dose_above_0
+  ne_no <- flag48 %in% "No" | (filled48 & !has_ne(items48))
+  data$any_ne_48h <- yes_no(ifelse(ne_yes, TRUE, ifelse(ne_no, FALSE, NA)))
 
-  rate24 <- rate_if_flag(as.numeric(col_or_na(data, "peak_ne_24h_ug_kg_min")), ne24)
-  rate2448 <- rate_if_flag(as.numeric(col_or_na(data, "peak_ne_24_48h_ug_kg_min")), ne2448)
-  data$peak_ne_48h <- pmax(rate24, rate2448, na.rm = TRUE)
-
-  # A drug name that failed the category rule is masked, but the patient still got a drug.
-  other24 <- col_or_na(unmasked, "other_vp_24h", NA_character_)
-  other2448 <- col_or_na(unmasked, "other_vp_24_48h", NA_character_)
-  data$any_other_vp_48h <- ifelse(!is.na(other24) | !is.na(other2448), "Yes", "No")
-  data$peak_other_vp_48h <- pmax(
-    as.numeric(col_or_na(data, "peak_other_vp_24h_ug_kg_min")),
-    as.numeric(col_or_na(data, "peak_other_vp_24_48h_ug_kg_min")), na.rm = TRUE
-  )
+  other_yes <- has_other(items24) | has_other(items48)
+  other_no <- flag48 %in% "No" | filled48
+  data$any_other_vp_48h <- yes_no(ifelse(other_yes, TRUE, ifelse(other_no, FALSE, NA)))
   data$vasopressor_type <- ifelse(
-    is.na(data$any_ne_48h), NA_character_,
+    is.na(data$any_ne_48h) | is.na(data$any_other_vp_48h), NA_character_,
     ifelse(data$any_ne_48h == "Yes",
            ifelse(data$any_other_vp_48h == "Yes", "NE and other", "NE only"),
            ifelse(data$any_other_vp_48h == "Yes", "Other only", "None"))
   )
 
-  alb24 <- is_yes(col_or_na(data, "albumin_24h", NA_character_))
-  alb48 <- is_yes(col_or_na(data, "albumin_48h", NA_character_))
-  data$any_albumin_48h <- yes_no(ifelse(alb24 %in% TRUE | alb48 %in% TRUE, TRUE,
-                                        ifelse(alb48 %in% FALSE, FALSE, NA)))
+  # A blank rate is read as 0 only for patients known to have had no NE.
+  peak <- as.numeric(col_or_na(data, "peak_ne_48h_ug_kg_min"))
+  peak[is.na(peak) & data$any_ne_48h %in% "No"] <- 0
+  data$peak_ne_48h <- peak
 
-  data$lowest_map_48h_mmhg <- pmin(as.numeric(col_or_na(data, "lowest_map_24h_mmhg")),
-                                   as.numeric(col_or_na(data, "lowest_map_24_48h_mmhg")),
-                                   na.rm = TRUE)
-  data$highest_pulse_48h_bpm <- pmax(as.numeric(col_or_na(data, "highest_pulse_24h_bpm")),
-                                     as.numeric(col_or_na(data, "highest_pulse_24_48h_bpm")),
-                                     na.rm = TRUE)
-
-  icu_date <- col_or_na(data, "icu_admission_date", as.Date(NA))
-  burn_date <- col_or_na(data, "burn_date", as.Date(NA))
-  day_diff <- as.numeric(icu_date) - as.numeric(burn_date)
-  data$burn_to_icu_h <- day_diff * 24 +
-    (clock_minutes(col_or_na(data, "icu_admission_time", NA_character_)) -
-       clock_minutes(col_or_na(data, "burn_time", NA_character_))) / 60
-  data$first_surgery_h <- as.numeric(col_or_na(data, "first_surgery_days")) * 24
+  albumin <- lapply(c("albumin5_48h_ml", "albumin20_48h_ml"),
+                    function(col) as.numeric(col_or_na(data, col)))
+  albumin_yes <- Reduce(`|`, lapply(albumin, function(x) !is.na(x) & x > 0))
+  albumin_none <- Reduce(`&`, lapply(albumin, function(x) x %in% 0))
+  data$any_albumin_48h <- yes_no(ifelse(albumin_yes, TRUE, ifelse(albumin_none, FALSE, NA)))
   data
 }
 
@@ -371,25 +353,25 @@ variable_labels <- c(
   crystalloids_48h_ml_per_kg = "Crystalloids 0-48 h (mL/kg)",
   crystalloids_24h_ml_per_kg_tbsa = "Crystalloids 0-24 h (mL/kg/%TBSA)",
   crystalloids_48h_ml_per_kg_tbsa = "Crystalloids 0-48 h (mL/kg/%TBSA)",
-  total_fluids_24h_ml_per_kg = "Total fluids 0-24 h (mL/kg)",
-  total_fluids_48h_ml_per_kg = "Total fluids 0-48 h (mL/kg)",
-  total_fluids_24h_ml_per_kg_tbsa = "Total fluids 0-24 h (mL/kg/%TBSA)",
-  total_fluids_48h_ml_per_kg_tbsa = "Total fluids 0-48 h (mL/kg/%TBSA)",
   crystalloids_24h_parkland_ratio = "Crystalloids 0-24 h / Parkland volume",
-  peak_ne_48h = "Peak NE rate 0-48 h (ug/kg/min)", ne_delay_h = "NE delay (h)",
-  peak_other_vp_48h = "Peak other vasopressor rate 0-48 h (ug/kg/min)",
-  lowest_map_48h_mmhg = "Lowest MAP 0-48 h (mmHg)",
+  peak_ne_48h = "Peak NE rate 0-48 h (ug/kg/min)", total_ne_48h_ug_kg = "Total NE 0-48 h (ug/kg)",
+  ne_delay_h = "NE delay (h)", lowest_map_48h_mmhg = "Lowest MAP 0-48 h (mmHg)",
   highest_pulse_48h_bpm = "Highest pulse 0-48 h (bpm)",
-  burn_to_icu_h = "Burn to ICU admission (h)", first_surgery_h = "Burn to first surgery (h)",
+  first_graft_surgery_time = "First graft surgery (as entered, hours or days)",
   any_ne_48h = "Any NE 0-48 h", any_other_vp_48h = "Any other vasopressor 0-48 h",
   any_albumin_48h = "Any albumin 0-48 h", vasopressor_type = "Vasopressor type 0-48 h",
-  hospital_mortality = "In-hospital mortality", hospital_los_days = "Hospital stay (days)",
-  rrt = "Renal replacement therapy", sepsis = "Septicemia",
+  icu_mortality = "ICU mortality", mortality_30d = "30-day mortality",
+  icu_los_days = "ICU stay (days)", rrt_icu = "RRT during ICU stay", rrt_30d = "RRT first 30 days",
+  sepsis_icu = "Sepsis during ICU stay", sepsis_30d = "Sepsis first 30 days",
+  aki_kdigo_1plus_30d = "AKI KDIGO 1 or higher, first 30 days",
+  aki_kdigo_3_30d = "AKI KDIGO 3, first 30 days", mech_vent_48h = "Mechanical ventilation 0-48 h",
+  diuresis_0_24h_ml_kg_h = "Diuresis 0-24 h (mL/kg/h)",
   diuresis_0_48h_ml_kg_h = "Diuresis 0-48 h (mL/kg/h)",
   peak_lactate_0_24h_mmol_l = "Highest lactate 0-24 h (mmol/L)",
+  peak_lactate_0_48h_mmol_l = "Highest lactate 0-48 h (mmol/L)",
   peak_creatinine_0_72h_umol_l = "Highest creatinine 0-72 h (umol/L)",
   gender = "Sex", inhalation_injury = "Inhalation injury", diabetes = "Diabetes",
-  hypertension = "Hypertension", mech_vent = "Mechanical ventilation"
+  hypertension = "Hypertension"
 )
 
 # Short readable label: a fixed label when known, else the codebook source name, else the name.
@@ -430,8 +412,8 @@ measure_rows <- function(group, label, x, site, kind, keep = rep(TRUE, length(x)
   do.call(rbind, rows)
 }
 
-# The study exposures and outcomes by site. Rates and delays are summarised among patients
-# who received the drug; hospital stay is given for all, survivors and non-survivors.
+# The study exposures and outcomes by site. Rates, totals and delays of NE are summarised among
+# patients who received NE; ICU stay is given for all, ICU survivors and ICU non-survivors.
 exposure_outcome_summary <- function(data) {
   d <- if ("any_ne_48h" %in% names(data)) data else derive_analysis_variables(data)
   site <- as.character(d$site)
@@ -443,9 +425,8 @@ exposure_outcome_summary <- function(data) {
     measure_rows(group, label, d[[v]], site, "binary", level = level)
   }
   on_ne <- d$any_ne_48h %in% "Yes"
-  on_other <- d$any_other_vp_48h %in% "Yes"
-  alive <- d$hospital_mortality %in% "No"
-  dead <- d$hospital_mortality %in% "Yes"
+  alive <- d$icu_mortality %in% "No"
+  dead <- d$icu_mortality %in% "Yes"
   types <- c("None", "NE only", "NE and other", "Other only")
   rows <- c(
     list(bin("Exposure", "any_ne_48h")),
@@ -454,21 +435,24 @@ exposure_outcome_summary <- function(data) {
     }),
     list(
       cont("Exposure", "peak_ne_48h", on_ne, ", NE-treated"),
-      cont("Exposure", "peak_other_vp_48h", on_other, ", treated"),
+      cont("Exposure", "total_ne_48h_ug_kg", on_ne, ", NE-treated"),
       cont("Exposure", "ne_delay_h", on_ne, ", NE-treated"),
       cont("Exposure", "crystalloids_24h_ml_per_kg"),
       cont("Exposure", "crystalloids_48h_ml_per_kg"),
       cont("Exposure", "crystalloids_24h_ml_per_kg_tbsa"),
       cont("Exposure", "crystalloids_24h_parkland_ratio"),
-      cont("Exposure", "total_fluids_48h_ml_per_kg"),
       bin("Exposure", "any_albumin_48h"),
-      bin("Outcome", "hospital_mortality"),
-      cont("Outcome", "hospital_los_days", suffix = ", all patients"),
-      cont("Outcome", "hospital_los_days", alive, ", survivors"),
-      cont("Outcome", "hospital_los_days", dead, ", non-survivors"),
-      bin("Outcome", "rrt"), bin("Outcome", "sepsis"),
-      cont("Outcome", "diuresis_0_48h_ml_kg_h"),
-      cont("Outcome", "peak_lactate_0_24h_mmol_l"),
+      cont("Exposure", "first_graft_surgery_time"),
+      bin("Outcome", "icu_mortality"), bin("Outcome", "mortality_30d"),
+      cont("Outcome", "icu_los_days", suffix = ", all patients"),
+      cont("Outcome", "icu_los_days", alive, ", ICU survivors"),
+      cont("Outcome", "icu_los_days", dead, ", ICU non-survivors"),
+      bin("Outcome", "rrt_icu"), bin("Outcome", "rrt_30d"),
+      bin("Outcome", "sepsis_icu"), bin("Outcome", "sepsis_30d"),
+      bin("Outcome", "aki_kdigo_1plus_30d"), bin("Outcome", "aki_kdigo_3_30d"),
+      bin("Outcome", "mech_vent_48h"),
+      cont("Outcome", "diuresis_0_24h_ml_kg_h"), cont("Outcome", "diuresis_0_48h_ml_kg_h"),
+      cont("Outcome", "peak_lactate_0_24h_mmol_l"), cont("Outcome", "peak_lactate_0_48h_mmol_l"),
       cont("Outcome", "peak_creatinine_0_72h_umol_l"),
       cont("Outcome", "lowest_map_48h_mmhg"),
       cont("Outcome", "highest_pulse_48h_bpm")
@@ -481,9 +465,9 @@ exposure_outcome_summary <- function(data) {
 
 correlation_vars <- c(
   "age_years", "tbsa_burned_pct", "admission_weight_kg", "crystalloids_24h_ml_per_kg",
-  "crystalloids_48h_ml_per_kg", "peak_ne_48h", "ne_delay_h", "lowest_map_48h_mmhg",
-  "highest_pulse_48h_bpm", "peak_lactate_0_24h_mmol_l", "peak_creatinine_0_72h_umol_l",
-  "diuresis_0_48h_ml_kg_h", "hospital_los_days"
+  "crystalloids_48h_ml_per_kg", "peak_ne_48h", "total_ne_48h_ug_kg", "ne_delay_h",
+  "lowest_map_48h_mmhg", "highest_pulse_48h_bpm", "peak_lactate_0_48h_mmol_l",
+  "peak_creatinine_0_72h_umol_l", "diuresis_0_48h_ml_kg_h", "icu_los_days"
 )
 
 # Spearman correlations with pairwise complete observations. The attribute "n_pairs" holds the

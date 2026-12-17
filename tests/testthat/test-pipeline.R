@@ -60,12 +60,7 @@ test_that("a corrupted file is caught after the xlsx round trip", {
   qc <- run_qc(std, cb, rng)
   # No injection puts text into a numeric column, so none becomes a parse problem here.
   expect_equal(nrow(qc$parse_problems), 0)
-  # Standardisation converts a hematocrit fraction to percent before QC, so that injection is
-  # caught in the recode log instead of by UNI_001.
-  log <- attr(std, "recode_log")
-  fixed <- log$row[log$rule == "fraction_to_pct"]
   caught <- vapply(seq_len(nrow(injected)), function(i) {
-    if (injected$error_type[i] == "hematocrit_fraction") return(injected$row[i] %in% fixed)
     any(qc$findings$rule_id == injected$expected_rule_id[i] &
           qc$findings$row %in% injected$row[i])
   }, logical(1))
@@ -77,14 +72,45 @@ test_that("text in numeric, date and time columns survives the file as a parse p
   d <- generate_synthetic_nbc(cb, n = 20, seed = 4)
   d$age_years <- as.character(d$age_years)
   d$age_years[3] <- "abc"
-  d$icu_admission_time[5] <- "late"
+  d$burn_time[5] <- "late"
   d$burn_date <- as.character(as.numeric(d$burn_date) + 25569)
   d$burn_date[7] <- "yesterday"
   path <- file.path(dir, "t.xlsx")
   expect_no_error(write_nbc_xlsx(d, cb, path))
   raw <- suppressWarnings(read_site_data(path, cb, "NBC"))
   pp <- attr(raw, "parse_problems")
-  expect_setequal(paste(pp$column, pp$row), c("age_years 3", "icu_admission_time 5", "burn_date 7"))
+  expect_setequal(paste(pp$column, pp$row), c("age_years 3", "burn_time 5", "burn_date 7"))
   expect_equal(raw$age_years[1], as.numeric(d$age_years[1]))
   expect_true(is.na(raw$age_years[3]))
+})
+test_that("a file of two patients and a file of one patient run through the pipeline", {
+  dir <- local_output_dir()
+  sub <- file.path("test-tmp", basename(dir), "runs")
+  for (n in c(2, 1)) {
+    made <- write_site_file(dir, sprintf("n%d.xlsx", n), n, 6)
+    run <- suppressMessages(run_pipeline(c(NBC = made$path), root, sprintf("n%d", n), sub))
+    expect_true(file.exists(file.path(run, "report.html")), info = n)
+    expect_true(all(file.exists(file.path(run, "figures", paste0(figure_catalogue()$id, ".png")))),
+                info = n)
+  }
+})
+
+example_file <- file.path(root, "output", "Finalized NBC dataset with fictional patients.xlsx")
+
+test_that("the final NBC example file gives no findings and a report", {
+  skip_if_not(file.exists(example_file))
+  raw <- read_site_data(example_file, cb, "NBC")
+  expect_equal(nrow(raw), 2)
+  expect_equal(nrow(attr(raw, "parse_problems")), 0)
+  std <- standardise_values(raw, cb)
+  expect_equal(nrow(attr(std, "unmapped_values")), 0)
+  expect_equal(nrow(attr(std, "recode_log")), 0)
+  qc <- run_qc(std, cb, rng)
+  expect_equal(nrow(qc$findings), 0)
+  dir <- local_output_dir()
+  sub <- file.path("test-tmp", basename(dir), "runs")
+  run <- suppressMessages(run_pipeline(c(NBC = example_file), root, "example", sub))
+  expect_true(file.exists(file.path(run, "report.html")))
+  findings <- utils::read.csv(file.path(run, "qc", "findings.csv"))
+  expect_equal(nrow(findings), 0)
 })

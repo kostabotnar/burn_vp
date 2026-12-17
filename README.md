@@ -21,9 +21,9 @@ Setup removes its temporary files when it ends. It keeps the log file and the in
 
 ## Running the quality control pipeline
 
-The quality control (QC) pipeline checks one or more site data files in the NBC template layout and writes QC tables, a data profile, figures and an HTML report. Run setup first (see above).
+The quality control (QC) pipeline checks one or more site data files in the NBC layout and writes QC tables, a data profile, figures and an HTML report. Run setup first (see above).
 
-The input is an Excel file (.xlsx). The pipeline reads the first sheet. Row 1 is free text, row 2 holds the column headers, and the data starts in row 3. The headers must match `metadata/codebook.csv` in name and order; if they do not, the pipeline stops and lists every difference. Put the file in `data\raw\` in the project folder, which git ignores.
+The input is an Excel file (.xlsx) in the final NBC layout: 67 columns, which replaces the earlier 196-column template. The earlier layout is not supported. The pipeline reads the first sheet. Row 1 holds the section names, row 2 the column headers, and the data starts in row 3. The headers must match `metadata/codebook.csv` in name and order; if they do not, the pipeline stops and lists every difference. `metadata/qc_ranges.csv` holds the plausible range of each numeric column. The 24h and 48h columns are read as cumulative from the burn, and the open questions about the layout (the unit of the time to the first graft surgery, the start of the 3 day and 30 day windows) are listed in the codebook notes and in the report. Put the file in `data\raw\` in the project folder, which git ignores.
 
 ### Using the program window
 
@@ -60,7 +60,7 @@ Each run writes a new folder `output\runs\<date>_<time>[_<label>]\` with:
 
 The QC tables list row numbers and the original values from the data file, so treat the run folder as patient-level data and do not share or commit it. The data rows are numbered from the first data row (row 3 in Excel is row 1).
 
-To try the pipeline without real data, generate a synthetic file with known errors and run the pipeline on it:
+To try the pipeline without real data, generate a synthetic file with known errors (needs at least 36 patients) and run the pipeline on it:
 
 ```
 "C:\Program Files\R\R-4.5.2\bin\Rscript.exe" scripts\generate_synthetic_nbc.R 100 1 --corrupt
